@@ -158,6 +158,11 @@ public partial class MiniPlayerWindow : Window
         CardBorder.BeginAnimation(OpacityProperty, anim);
     }
 
+    private void CardInnerGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        CardInnerGrid.Clip = new RectangleGeometry(new Rect(0, 0, e.NewSize.Width, e.NewSize.Height), 13, 13);
+    }
+
     public void PositionWindow(double? savedLeft, double? savedTop)
     {
         var wa = SystemParameters.WorkArea;
