@@ -1,0 +1,725 @@
+<Window x:Class="OsuMusicPlayer.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="NoCircles"
+        Width="1220" Height="780"
+        MinWidth="760" MinHeight="520"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        ResizeMode="CanResize"
+        Background="{StaticResource BgBrush}"
+        Foreground="{StaticResource TextBrush}"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        StateChanged="Window_StateChanged">
+
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="38" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+    </shell:WindowChrome.WindowChrome>
+
+    <Border x:Name="RootBorder" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" Background="{StaticResource BgBrush}">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="38"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="86"/>
+        </Grid.RowDefinitions>
+
+        <!-- Dynamic blurred ambient cover backdrop -->
+        <Image x:Name="AmbientBgImage" Grid.RowSpan="3" Stretch="UniformToFill" Opacity="0.16" IsHitTestVisible="False">
+            <Image.Effect>
+                <BlurEffect Radius="65"/>
+            </Image.Effect>
+        </Image>
+
+        <!-- CUSTOM FRAMELESS TITLEBAR -->
+        <Border Grid.Row="0" Background="#D80A0C12" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1">
+            <DockPanel LastChildFill="True">
+                <!-- Right: Update pill + Custom Window Controls (crisp vector paths) -->
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="BtnUpdate" Visibility="Collapsed" Style="{StaticResource PrimaryBtn}"
+                            Height="24" FontSize="11.5" Padding="10,0" Margin="0,0,8,0"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                            ToolTip="Скачать и установить обновление с GitHub"
+                            Click="BtnUpdate_Click"/>
+                    <Button Style="{StaticResource CaptionBtn}" ToolTip="Свернуть" Click="BtnWinMinimize_Click">
+                        <Path Data="M0,5 H10" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" Width="10" Height="10" SnapsToDevicePixels="True"/>
+                    </Button>
+                    <Button x:Name="BtnWinMaximize" Style="{StaticResource CaptionBtn}" ToolTip="Развернуть" Click="BtnWinMaximize_Click">
+                        <Path x:Name="PathWinMaximize" Data="M0.5,0.5 H9.5 V9.5 H0.5 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" Width="10" Height="10" SnapsToDevicePixels="True"/>
+                    </Button>
+                    <Button Style="{StaticResource CaptionCloseBtn}" ToolTip="Свернуть в трей" Click="BtnWinClose_Click">
+                        <Path Data="M0.5,0.5 L9.5,9.5 M9.5,0.5 L0.5,9.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.25" Width="10" Height="10"/>
+                    </Button>
+                </StackPanel>
+
+                <!-- Left: Sidebar Toggle + Brand + Now Playing Title -->
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,12,0">
+                    <Button x:Name="BtnToggleSidebar" Style="{StaticResource IconBtn}"
+                            Width="30" Height="28" Margin="0,0,8,0"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                            ToolTip="Скрыть / показать левую панель (Ctrl+B)"
+                            Click="BtnToggleSidebar_Click">
+                        <Path Data="M3,4 H21 V20 H3 Z M9,4 V20" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8" StrokeLineJoin="Round" Width="16" Height="16" Stretch="Uniform"/>
+                    </Button>
+                    <Grid Width="20" Height="20" Margin="0,0,8,0">
+                        <Ellipse Fill="{StaticResource AccentBrush}" Stroke="White" StrokeThickness="1.4"/>
+                        <Polygon Points="8,5.5 8,14.5 15,10" Fill="White"/>
+                    </Grid>
+                    <TextBlock Text="NoCircles" FontWeight="Bold" FontSize="13" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtTitleBarTrack" Text="" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis" MaxWidth="520"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- MAIN BODY (Sidebar + Track List + Queue Drawer) -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="SidebarCol" Width="264"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition x:Name="QueueCol" Width="0"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- LEFT SIDEBAR -->
+            <Border x:Name="SidebarPanel" Grid.Column="0" Background="#CC0C0F16" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,1,0">
+                <DockPanel Margin="10,10,10,10">
+                    <!-- Sidebar Library Toolbar -->
+                    <DockPanel DockPanel.Dock="Top" Margin="4,0,2,10" LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                            <Button x:Name="BtnPickFolder" Style="{StaticResource IconBtn}" Width="28" Height="28" ToolTip="Выбрать папку osu! / Songs" Click="BtnPickFolder_Click">
+                                <Path Data="M3,6 C3,4.9 3.9,4 5,4 H9.5 L11.5,6.5 H19 C20.1,6.5 21,7.4 21,8.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeLineJoin="Round" Width="15" Height="15" Stretch="Uniform"/>
+                            </Button>
+                            <Button x:Name="BtnUnicode" Content="JP" Style="{StaticResource IconBtn}" Width="28" Height="28" FontSize="11" FontWeight="Bold" ToolTip="Оригинальные (Unicode) названия" Click="BtnUnicode_Click"/>
+                            <Button x:Name="BtnRescan" Style="{StaticResource IconBtn}" Width="28" Height="28" ToolTip="Обновить библиотеку из osu!.db" Click="BtnRescan_Click">
+                                <Path Data="M20,12 A8,8 0 1,1 17.6,6.3 M20,4 V8.5 H15.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="14" Height="14" Stretch="Uniform"/>
+                            </Button>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtLibStats" Text="Загрузка..." FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+
+                    <Border DockPanel.Dock="Top" Height="1" Background="{StaticResource BorderBrushDark}" Margin="0,0,0,10"/>
+
+                    <!-- Last.fm Footer -->
+                    <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="0,10,0,0" Margin="0,8,0,0">
+                        <Button x:Name="BtnLastFm" Cursor="Hand" Click="BtnLastFm_Click" Background="#0EFFFFFF" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" Padding="8,7">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="bd" Property="BorderBrush" Value="#D51007"/>
+                                            <Setter TargetName="bd" Property="Background" Value="#24D51007"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <DockPanel LastChildFill="True">
+                                <Border Width="28" Height="28" CornerRadius="7" Background="#D51007" DockPanel.Dock="Left" Margin="0,0,10,0">
+                                    <TextBlock Text="fm" Foreground="White" FontWeight="ExtraBold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <Ellipse x:Name="LfmDot" Width="8" Height="8" Fill="#5C647D" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="6,0,2,0"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock x:Name="TxtLfmName" Text="Last.fm" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="TxtLfmSub" Text="Нажмите, чтобы войти" FontSize="11" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Button>
+                    </Border>
+
+                    <!-- Scrollable Nav List -->
+                    <ScrollViewer x:Name="SidebarScroll" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="БИБЛИОТЕКА" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" Margin="8,2,8,6"/>
+                            <ListBox x:Name="NavMainList" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Disabled" PreviewMouseWheel="SidebarList_PreviewMouseWheel" SelectionChanged="NavList_SelectionChanged">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="Margin" Value="0,1"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="bd" Background="Transparent" CornerRadius="8" Padding="10,7" Cursor="Hand">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource ActiveBrush}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <TextBlock Text="{Binding Icon}" Width="20" Foreground="{StaticResource AccentBrush}" FontSize="13" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding Count}" DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                            <TextBlock Text="{Binding Title}" Foreground="{StaticResource TextBrush}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+
+                            <DockPanel Margin="8,14,4,6">
+                                <TextBlock Text="МОИ ПЛЕЙЛИСТЫ" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
+                                <Button Content="+" Width="22" Height="22" Style="{StaticResource IconBtn}" FontSize="14" DockPanel.Dock="Right" HorizontalAlignment="Right" ToolTip="Создать плейлист" Click="BtnNewPlaylist_Click"/>
+                            </DockPanel>
+                            <ListBox x:Name="NavPlaylistList" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Disabled" PreviewMouseWheel="SidebarList_PreviewMouseWheel" SelectionChanged="NavList_SelectionChanged">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="Margin" Value="0,1"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="bd" Background="Transparent" CornerRadius="8" Padding="10,7" Cursor="Hand">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource ActiveBrush}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <TextBlock Text="▤" Width="20" Foreground="{StaticResource MutedBrush}" FontSize="13" VerticalAlignment="Center"/>
+                                            <Button Content="×" DockPanel.Dock="Right" Style="{StaticResource IconBtn}" Width="20" Height="20" FontSize="12" Tag="{Binding Id}" Click="BtnDeletePlaylist_Click" ToolTip="Удалить плейлист"/>
+                                            <TextBlock Text="{Binding Count}" DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="4,0"/>
+                                            <TextBlock Text="{Binding Title}" Foreground="{StaticResource TextBrush}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+
+                            <TextBlock Text="КОЛЛЕКЦИИ OSU!" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" Margin="8,14,8,6"/>
+                            <ListBox x:Name="NavCollectionList" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Disabled" PreviewMouseWheel="SidebarList_PreviewMouseWheel" SelectionChanged="NavList_SelectionChanged">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="Margin" Value="0,1"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="bd" Background="Transparent" CornerRadius="8" Padding="10,7" Cursor="Hand">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource ActiveBrush}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <TextBlock Text="◎" Width="20" Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding Count}" DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                            <TextBlock Text="{Binding Title}" Foreground="{StaticResource TextBrush}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <!-- CENTER TRACK AREA -->
+            <Grid Grid.Column="1" Background="#AA0E111A">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Top Header Bar -->
+                <DockPanel Grid.Row="0" Margin="20,16,20,12">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtViewTitle" Text="Все треки" FontSize="21" FontWeight="Bold" MaxWidth="260" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="TxtViewCount" Text="0 треков" FontSize="13" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Bottom" Margin="10,0,0,3"/>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Grid Width="290" Margin="0,0,10,0">
+                            <TextBox x:Name="TxtSearch" Style="{StaticResource DarkTextBox}" Height="34" Padding="12,6,28,6" TextChanged="TxtSearch_TextChanged"/>
+                            <TextBlock x:Name="TxtSearchHint" Text="Поиск: трек, артист, тег, маппер... (Ctrl+F)" Foreground="{StaticResource MutedBrush}" FontSize="12.5" VerticalAlignment="Center" Margin="13,0,0,0" IsHitTestVisible="False"/>
+                            <Button x:Name="BtnClearSearch" Content="×" Style="{StaticResource IconBtn}" Width="24" Height="24" FontSize="14" HorizontalAlignment="Right" Margin="0,0,4,0" Visibility="Collapsed" Click="BtnClearSearch_Click"/>
+                        </Grid>
+
+                        <ComboBox x:Name="CmbSort" Width="154" Height="34" Margin="0,0,10,0" FontSize="12.5" SelectionChanged="CmbSort_SelectionChanged"
+                                  Style="{StaticResource DarkComboBox}">
+                            <ComboBoxItem Content="По дате" Tag="added"/>
+                            <ComboBoxItem Content="По названию" Tag="title"/>
+                            <ComboBoxItem Content="По исполнителю" Tag="artist"/>
+                            <ComboBoxItem Content="По длительности" Tag="duration"/>
+                            <ComboBoxItem Content="По BPM" Tag="bpm"/>
+                            <ComboBoxItem Content="Вперемешку" Tag="random"/>
+                        </ComboBox>
+
+                        <Button Content="⇄ Случайно" Style="{StaticResource PrimaryBtn}" Click="BtnShufflePlay_Click"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Table Column Headers -->
+                <Border Grid.Row="1" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="24,6,26,6">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="42"/>
+                            <ColumnDefinition Width="2.2*"/>
+                            <ColumnDefinition Width="1.2*"/>
+                            <ColumnDefinition Width="58"/>
+                            <ColumnDefinition Width="58"/>
+                            <ColumnDefinition Width="116"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="#" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="ТРЕК" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Column="2" Text="ИСТОЧНИК / МАППЕР" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Column="3" Text="BPM" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Column="4" Text="ВРЕМЯ" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                </Border>
+
+                <!-- Virtualized Track List -->
+                <ListView x:Name="TrackListView" Grid.Row="2"
+                          Background="Transparent" BorderThickness="0"
+                          Padding="10,4"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                          VirtualizingPanel.IsVirtualizing="True"
+                          VirtualizingPanel.VirtualizationMode="Recycling"
+                          VirtualizingPanel.ScrollUnit="Pixel"
+                          MouseDoubleClick="TrackListView_MouseDoubleClick"
+                          KeyDown="TrackListView_KeyDown">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Margin" Value="0,1"/>
+                            <Setter Property="Height" Value="50"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListViewItem">
+                                        <Border x:Name="bd" Background="Transparent" CornerRadius="8" Padding="10,0" Cursor="Hand">
+                                            <ContentPresenter VerticalAlignment="Center"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="bd" Property="Background" Value="#1EFFFFFF"/>
+                                            </Trigger>
+                                            <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                <Setter TargetName="bd" Property="Background" Value="{StaticResource ActiveBrush}"/>
+                                            </DataTrigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="42"/>
+                                    <ColumnDefinition Width="2.2*"/>
+                                    <ColumnDefinition Width="1.2*"/>
+                                    <ColumnDefinition Width="58"/>
+                                    <ColumnDefinition Width="58"/>
+                                    <ColumnDefinition Width="116"/>
+                                </Grid.ColumnDefinitions>
+
+                                <TextBlock Grid.Column="0" Text="{Binding NumberText}" FontSize="12.5" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                    <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="{Binding DisplayTitle}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                        <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding DisplayArtist}" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+
+                                <TextBlock Grid.Column="2" Text="{Binding SourceLine}" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
+                                <TextBlock Grid.Column="3" Text="{Binding BpmText}" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="4" Text="{Binding DurationText}" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
+
+                                <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <Button Content="{Binding LikeIcon}" Width="28" Height="28" FontSize="13" ToolTip="В избранное" Click="RowLike_Click" Tag="{Binding}">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource IconBtn}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsLiked}" Value="True">
+                                                        <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                    <Button Content="+Q" Style="{StaticResource IconBtn}" Width="28" Height="28" FontSize="11" FontWeight="Bold" ToolTip="Добавить в очередь" Click="RowQueue_Click" Tag="{Binding}"/>
+                                    <Button Content="+" Style="{StaticResource IconBtn}" Width="28" Height="28" FontSize="15" ToolTip="В плейлист / Убрать из плейлиста" Click="RowPlaylist_Click" Tag="{Binding}"/>
+                                    <Button Style="{StaticResource IconBtn}" Width="28" Height="28" ToolTip="Открыть папку" Click="RowFolder_Click" Tag="{Binding}">
+                                        <Path Data="M3,6 C3,4.9 3.9,4 5,4 H9.5 L11.5,6.5 H19 C20.1,6.5 21,7.4 21,8.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform"/>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+
+                <!-- Empty State -->
+                <StackPanel x:Name="EmptyStatePanel" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="♪" FontSize="40" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" Opacity="0.5"/>
+                    <TextBlock x:Name="TxtEmptyMsg" Text="Ничего не найдено" FontSize="14" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,10" HorizontalAlignment="Center"/>
+                    <Button x:Name="BtnEmptyPickFolder" Content="📂 Выбрать папку osu! / Songs" Style="{StaticResource PrimaryBtn}" Visibility="Collapsed" Click="BtnPickFolder_Click"/>
+                </StackPanel>
+
+                <!-- BIG COVER ART OVERLAY (Now Playing) -->
+                <Grid x:Name="NowPlayingOverlay" Grid.RowSpan="3" Visibility="Collapsed" Background="#EE0A0D14">
+                    <Image x:Name="NpBgImage" Stretch="UniformToFill" Opacity="0.32" IsHitTestVisible="False">
+                        <Image.Effect>
+                            <BlurEffect Radius="50"/>
+                        </Image.Effect>
+                    </Image>
+                    <Button Content="×" Style="{StaticResource IconBtn}" FontSize="22" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="18" Background="#55000000" Click="BtnCloseNp_Click"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="820" Margin="32">
+                        <Border Width="310" Height="310" CornerRadius="16" Background="#FF191E2E" ClipToBounds="True" Margin="0,0,36,0">
+                            <Grid>
+                                <TextBlock Text="♫" FontSize="72" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <Image x:Name="NpCoverImage" Stretch="UniformToFill"/>
+                            </Grid>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center" MaxWidth="440">
+                            <TextBlock x:Name="TxtNpTitle" Text="Ничего не играет" FontSize="28" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                            <TextBlock x:Name="TxtNpArtist" Text="Выберите трек" FontSize="17" Foreground="#CFD6EB" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                            <TextBlock x:Name="TxtNpExtra" Text="" FontSize="13" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,18"/>
+                            <StackPanel Orientation="Horizontal">
+                                <Button x:Name="BtnNpOsuLink" Content="Открыть на osu.ppy.sh ↗" Style="{StaticResource PillBtn}" Margin="0,0,8,0" Click="BtnNpOsuLink_Click"/>
+                                <Button Content="📁 Папка трека" Style="{StaticResource PillBtn}" Click="BtnBarFolder_Click"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Toast Notification -->
+                <Border x:Name="ToastBorder" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,16"
+                        Background="#F2141824" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="18" Padding="16,8" IsHitTestVisible="False">
+                    <TextBlock x:Name="TxtToast" Foreground="White" FontSize="12.5"/>
+                </Border>
+            </Grid>
+
+            <!-- RIGHT QUEUE DRAWER -->
+            <Border Grid.Column="2" Background="#E60D1018" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1,0,0,0">
+                <DockPanel Margin="12">
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <TextBlock Text="Очередь" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" HorizontalAlignment="Right">
+                            <Button x:Name="BtnReshuffleQueue" Content="↻" Style="{StaticResource IconBtn}" Width="26" Height="26" FontSize="13" Margin="0,0,4,0" ToolTip="Перемешать очередь заново" Click="BtnReshuffleQueue_Click"/>
+                            <Button Content="Очистить" Style="{StaticResource PillBtn}" Height="24" FontSize="11" Margin="0,0,4,0" ToolTip="Очистить ручную очередь (+Q)" Click="BtnClearQueue_Click"/>
+                            <Button Content="×" Style="{StaticResource IconBtn}" Width="26" Height="26" Click="BtnToggleQueue_Click"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <ScrollViewer x:Name="QueueScroll" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <!-- Manual Queue (+Q) -->
+                            <StackPanel x:Name="ManualQueueSection" Visibility="Collapsed" Margin="0,0,0,12">
+                                <TextBlock Text="ДОБАВЛЕНО ВРУЧНУЮ (+Q)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="2,2,0,6"/>
+                                <ListBox x:Name="QueueListBox" Background="Transparent" BorderThickness="0"
+                                         ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                         PreviewMouseWheel="QueueScroll_PreviewMouseWheel"
+                                         MouseDoubleClick="QueueListBox_MouseDoubleClick">
+                                    <ListBox.ItemContainerStyle>
+                                        <Style TargetType="ListBoxItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                            <Setter Property="Padding" Value="6,5"/>
+                                            <Setter Property="Cursor" Value="Hand"/>
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel>
+                                                <Button Content="×" DockPanel.Dock="Right" Style="{StaticResource IconBtn}" Width="22" Height="22" FontSize="12" Tag="{Binding}" Click="QueueRemove_Click"/>
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding DisplayTitle}" Foreground="{StaticResource TextBrush}" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding DisplayArtist}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </StackPanel>
+
+                            <!-- Generated Up Next Queue (Shuffle or Sequential) -->
+                            <TextBlock x:Name="TxtUpNextHeader" Text="ДАЛЕЕ В ОЧЕРЕДИ" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" Margin="2,2,0,6"/>
+                            <ListBox x:Name="UpNextListBox" Background="Transparent" BorderThickness="0"
+                                     ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                     PreviewMouseWheel="QueueScroll_PreviewMouseWheel"
+                                     MouseDoubleClick="UpNextListBox_MouseDoubleClick">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Padding" Value="6,5"/>
+                                        <Setter Property="Cursor" Value="Hand"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="6,5">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <TextBlock Text="{Binding NumberText}" Width="24" Foreground="{StaticResource MutedBrush}" FontSize="11" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding DurationText}" DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding DisplayTitle}" Foreground="{StaticResource TextBrush}" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding DisplayArtist}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <!-- BOTTOM PLAYER BAR -->
+        <Border Grid.Row="2" Background="#F20B0E16" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="18,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.05*"/>
+                    <ColumnDefinition Width="1.5*"/>
+                    <ColumnDefinition Width="1.05*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Left: Cover + Track Info -->
+                <DockPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <Border DockPanel.Dock="Left" Width="54" Height="54" CornerRadius="8" Background="#FF1D2234" ClipToBounds="True" Cursor="Hand" MouseLeftButtonUp="BarCover_Click" ToolTip="Открыть обложку">
+                        <Grid>
+                            <TextBlock Text="♫" FontSize="22" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Image x:Name="BarCoverImage" Stretch="UniformToFill"/>
+                        </Grid>
+                    </Border>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                        <Button x:Name="BtnBarLike" Style="{StaticResource IconBtn}" ToolTip="В избранное" Click="BtnBarLike_Click">
+                            <Path x:Name="PathBarLike" Data="M12,21.35 L10.55,20.03 C5.4,15.36 2,12.28 2,8.5 C2,5.42 4.42,3 7.5,3 C9.24,3 10.91,3.81 12,5.09 C13.09,3.81 14.76,3 16.5,3 C19.58,3 22,5.42 22,8.5 C22,12.28 18.6,15.36 13.45,20.04 Z"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8" Fill="Transparent" Width="16" Height="15" Stretch="Uniform"/>
+                        </Button>
+                        <Button Style="{StaticResource IconBtn}" ToolTip="Открыть папку трека" Click="BtnBarFolder_Click">
+                            <Path Data="M3,6 C3,4.9 3.9,4 5,4 H9.5 L11.5,6.5 H19 C20.1,6.5 21,7.4 21,8.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeLineJoin="Round" Width="16" Height="15" Stretch="Uniform"/>
+                        </Button>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center" Margin="12,0,0,0">
+                        <TextBlock x:Name="TxtBarTitle" Text="Ничего не играет" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="TxtBarArtist" Text="Двойной клик по треку для запуска" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Center: Spotify-style Vector Transport + Seek -->
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,5">
+                        <!-- Shuffle -->
+                        <Button x:Name="BtnShuffle" Style="{StaticResource IconBtn}" Width="34" Height="34" ToolTip="Перемешать и сгенерировать очередь (S)" Click="BtnShuffle_Click" Margin="0,0,8,0">
+                            <Path Data="M16,3 H21 V8 M4,18 L20.5,3.5 M21,14 V19 H16 M14.5,13 L20.5,18.5 M4,4 L9,8.5"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  Width="16" Height="15" Stretch="Uniform"/>
+                        </Button>
+
+                        <!-- Previous -->
+                        <Button Style="{StaticResource IconBtn}" Width="36" Height="36" ToolTip="Предыдущий (Ctrl+←)" Click="BtnPrev_Click" Margin="0,0,10,0">
+                            <Path Data="M4,4.5 H6.4 V19.5 H4 Z M19.5,5.2 L8.8,12 L19.5,18.8 Z"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  Width="15" Height="15" Stretch="Uniform"/>
+                        </Button>
+
+                        <!-- Play / Pause (Glowing gradient circle) -->
+                        <Button x:Name="BtnPlay" Width="42" Height="42" Cursor="Hand" Focusable="False" ToolTip="Воспроизвести / Пауза (Пробел)" Click="BtnPlay_Click">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="bd" CornerRadius="21" RenderTransformOrigin="0.5,0.5">
+                                        <Border.RenderTransform>
+                                            <ScaleTransform x:Name="sc" ScaleX="1" ScaleY="1"/>
+                                        </Border.RenderTransform>
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                <GradientStop Color="#FF66AA" Offset="0"/>
+                                                <GradientStop Color="#E052B8" Offset="1"/>
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                        <Border.Effect>
+                                            <DropShadowEffect Color="#FF66AA" BlurRadius="14" ShadowDepth="0" Opacity="0.45"/>
+                                        </Border.Effect>
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="bd" Property="RenderTransform">
+                                                <Setter.Value><ScaleTransform ScaleX="1.07" ScaleY="1.07"/></Setter.Value>
+                                            </Setter>
+                                        </Trigger>
+                                        <Trigger Property="IsPressed" Value="True">
+                                            <Setter TargetName="bd" Property="RenderTransform">
+                                                <Setter.Value><ScaleTransform ScaleX="0.95" ScaleY="0.95"/></Setter.Value>
+                                            </Setter>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <Grid Width="16" Height="16">
+                                <Path x:Name="PathPlay" Data="M4.5,2.5 L15.5,9.5 L4.5,16.5 Z" Fill="White" Margin="2,0,0,0" Width="14" Height="15" Stretch="Uniform"/>
+                                <Path x:Name="PathPause" Data="M3,2.5 H6.8 V16.5 H3 Z M10.2,2.5 H14 V16.5 H10.2 Z" Fill="White" Width="13" Height="14" Stretch="Uniform" Visibility="Collapsed"/>
+                            </Grid>
+                        </Button>
+
+                        <!-- Next -->
+                        <Button Style="{StaticResource IconBtn}" Width="36" Height="36" ToolTip="Следующий (Ctrl+→)" Click="BtnNext_Click" Margin="10,0,8,0">
+                            <Path Data="M4.5,5.2 L15.2,12 L4.5,18.8 Z M17.6,4.5 H20 V19.5 H17.6 Z"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  Width="15" Height="15" Stretch="Uniform"/>
+                        </Button>
+
+                        <!-- Repeat -->
+                        <Button x:Name="BtnRepeat" Style="{StaticResource IconBtn}" Width="34" Height="34" ToolTip="Повтор (R)" Click="BtnRepeat_Click">
+                            <Grid Width="18" Height="18">
+                                <Path Data="M17,2 L21,5.5 L17,9 M3,11 V8.5 C3,6.8 4.3,5.5 6,5.5 H20.5 M7,20 L3,16.5 L7,13 M21,11 V13.5 C21,15.2 19.7,16.5 18,16.5 H3.5"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      Width="16" Height="15" Stretch="Uniform" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="BadgeRepeatOne" Text="1" FontSize="8.5" FontWeight="ExtraBold" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </Grid>
+                        </Button>
+                    </StackPanel>
+
+                    <Grid MaxWidth="540">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="40"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="40"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="TxtTimeCurrent" Grid.Column="0" Text="0:00" FontSize="11.5" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Slider x:Name="SeekSlider" Grid.Column="1" Minimum="0" Maximum="1000" Style="{StaticResource OsuSlider}"
+                                PreviewMouseLeftButtonDown="SeekSlider_PreviewMouseDown"
+                                PreviewMouseMove="SeekSlider_PreviewMouseMove"
+                                PreviewMouseLeftButtonUp="SeekSlider_PreviewMouseUp"
+                                ValueChanged="SeekSlider_ValueChanged"/>
+                        <TextBlock x:Name="TxtTimeTotal" Grid.Column="2" Text="0:00" FontSize="11.5" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Grid>
+                </StackPanel>
+
+                <!-- Right: Speed/NC + Queue + Cover + Volume -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="BtnSpeed" Content="1.0x" Style="{StaticResource PillBtn}" Margin="0,0,6,0" ToolTip="Скорость / DT / Nightcore" Click="BtnSpeed_Click"/>
+                    <Button x:Name="BtnQueue" Style="{StaticResource IconBtn}" ToolTip="Очередь" Click="BtnToggleQueue_Click" Margin="0,0,2,0">
+                        <Path Data="M3,6 H15 M3,11 H15 M3,16 H11 M16,13 L21,16 L16,19 Z"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Width="16" Height="15" Stretch="Uniform"/>
+                    </Button>
+                    <Button x:Name="BtnNp" Style="{StaticResource IconBtn}" ToolTip="Обложка во всё окно" Click="BtnToggleNp_Click" Margin="0,0,4,0">
+                        <Path Data="M14,4 H20 V10 M10,20 H4 V14 M20,4 L13.5,10.5 M4,20 L10.5,13.5"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Width="15" Height="15" Stretch="Uniform"/>
+                    </Button>
+                    <Button x:Name="BtnMute" Style="{StaticResource IconBtn}" ToolTip="Звук (M)" Click="BtnMute_Click" Margin="0,0,2,0">
+                        <Path x:Name="PathVolume" Data="M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M16,8.5 C17.5,10 17.5,14 16,15.5 M18.8,6 C21.5,9 21.5,15 18.8,18"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Width="17" Height="16" Stretch="Uniform"/>
+                    </Button>
+                    <Slider x:Name="VolumeSlider" Width="96" Minimum="0" Maximum="1" Value="0.7" Style="{StaticResource OsuSlider}"
+                            PreviewMouseLeftButtonDown="DragSlider_PreviewMouseDown"
+                            PreviewMouseMove="DragSlider_PreviewMouseMove"
+                            PreviewMouseLeftButtonUp="DragSlider_PreviewMouseUp"
+                            PreviewMouseWheel="VolumeSlider_PreviewMouseWheel"
+                            ValueChanged="VolumeSlider_ValueChanged"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Speed / Nightcore Popup -->
+        <Popup x:Name="SpeedPopup" PlacementTarget="{Binding ElementName=BtnSpeed}" Placement="Top" StaysOpen="False" AllowsTransparency="True" VerticalOffset="-8">
+            <Border Background="#F8141824" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="14" Padding="14" Width="280">
+                <StackPanel>
+                    <TextBlock Text="Скорость / Моды (SoundTouch)" FontWeight="Bold" FontSize="13" Margin="0,0,0,10"/>
+                    <UniformGrid Columns="3" Margin="0,0,0,10">
+                        <Button Content="HT 0.75x" Style="{StaticResource PillBtn}" Margin="2" Tag="0.75|1" Click="SpeedPreset_Click"/>
+                        <Button Content="DC 0.85x" Style="{StaticResource PillBtn}" Margin="2" Tag="0.85|0" Click="SpeedPreset_Click"/>
+                        <Button Content="1.0x" Style="{StaticResource PillBtn}" Margin="2" Tag="1.0|1" Click="SpeedPreset_Click"/>
+                        <Button Content="1.25x" Style="{StaticResource PillBtn}" Margin="2" Tag="1.25|1" Click="SpeedPreset_Click"/>
+                        <Button Content="DT 1.5x" Style="{StaticResource PillBtn}" Margin="2" Tag="1.5|1" Click="SpeedPreset_Click"/>
+                        <Button Content="NC 1.5x" Style="{StaticResource PillBtn}" Margin="2" Tag="1.5|0" Click="SpeedPreset_Click"/>
+                    </UniformGrid>
+                    <DockPanel Margin="0,0,0,8">
+                        <TextBlock x:Name="TxtSpeedVal" Text="1.00x" DockPanel.Dock="Right" Width="44" TextAlignment="Right" FontSize="12" VerticalAlignment="Center"/>
+                        <Slider x:Name="SpeedSlider" Minimum="0.5" Maximum="2.0" Value="1.0" TickFrequency="0.05" IsSnapToTickEnabled="True" Style="{StaticResource OsuSlider}"
+                                PreviewMouseLeftButtonDown="DragSlider_PreviewMouseDown"
+                                PreviewMouseMove="DragSlider_PreviewMouseMove"
+                                PreviewMouseLeftButtonUp="DragSlider_PreviewMouseUp"
+                                ValueChanged="SpeedSlider_ValueChanged"/>
+                    </DockPanel>
+                    <CheckBox x:Name="ChkPreservePitch" Content="Сохранять тональность (выкл = Nightcore)" IsChecked="True" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Checked="ChkPreservePitch_Changed" Unchecked="ChkPreservePitch_Changed"/>
+                </StackPanel>
+            </Border>
+        </Popup>
+    </Grid>
+    </Border>
+</Window>

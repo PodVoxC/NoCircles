@@ -1,0 +1,173 @@
+using System.IO;
+using System.Text.Json;
+using Microsoft.Win32;
+
+namespace OsuMusicPlayer.Services;
+
+public sealed class AppSettings
+{
+    public string? OsuDir { get; set; }
+    public float Volume { get; set; } = 0.7f;
+    public bool Shuffle { get; set; } = false;
+    public string RepeatMode { get; set; } = "all"; // all | one | off
+    public double Speed { get; set; } = 1.0;
+    public bool PreservePitch { get; set; } = true;
+    public bool UseUnicode { get; set; } = false;
+    public string SortMode { get; set; } = "added";
+    public bool SidebarVisible { get; set; } = true;
+}
+
+public sealed class AppSettingsService
+{
+    private readonly string _filePath;
+    private readonly object _lock = new();
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    public AppSettings Settings { get; private set; }
+
+    public AppSettingsService(string dataDir)
+    {
+        Directory.CreateDirectory(dataDir);
+        _filePath = Path.Combine(dataDir, "settings.json");
+        Settings = Load();
+    }
+
+    private AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(_filePath))
+            {
+                var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_filePath), JsonOpts);
+                if (loaded != null) return loaded;
+            }
+        }
+        catch { }
+        return new AppSettings();
+    }
+
+    public void Save()
+    {
+        lock (_lock)
+        {
+            try
+            {
+                File.WriteAllText(_filePath, JsonSerializer.Serialize(Settings, JsonOpts));
+            }
+            catch { }
+        }
+    }
+
+    public static string ResolveWritableDataDir(string appDir)
+    {
+        string preferred = Path.Combine(ResolvePlayerRoot(appDir), "data");
+        try
+        {
+            Directory.CreateDirectory(preferred);
+            string probe = Path.Combine(preferred, ".write_test");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return preferred;
+        }
+        catch
+        {
+            string fallback = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "NoCircles",
+                "data");
+            Directory.CreateDirectory(fallback);
+            return fallback;
+        }
+    }
+
+    public static string ResolvePlayerRoot(string appDir)
+    {
+        var dir = new DirectoryInfo(appDir);
+        for (int i = 0; i < 5 && dir != null; i++)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "OsuMusicPlayer.csproj")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        return appDir;
+    }
+
+    public static string DetectOsuDir(string appDir, string? savedOsuDir)
+    {
+        if (!string.IsNullOrWhiteSpace(savedOsuDir) && Directory.Exists(savedOsuDir))
+            return savedOsuDir;
+
+        var dir = new DirectoryInfo(appDir);
+        for (int i = 0; i < 6 && dir != null; i++)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, "Songs")) &&
+                (File.Exists(Path.Combine(dir.FullName, "osu!.db")) || File.Exists(Path.Combine(dir.FullName, "osu!.exe"))))
+            {
+                return dir.FullName;
+            }
+            dir = dir.Parent;
+        }
+
+        var fromReg = DetectOsuDirFromRegistry();
+        if (fromReg != null) return fromReg;
+
+        string[] common =
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "osu!"),
+            @"C:\osu!",
+            @"D:\osu!",
+            @"E:\osu!",
+            @"D:\Games\osu!",
+            @"C:\Games\osu!"
+        };
+        foreach (var c in common)
+        {
+            if (Directory.Exists(Path.Combine(c, "Songs"))) return c;
+        }
+        return appDir;
+    }
+
+    private static string? DetectOsuDirFromRegistry()
+    {
+        string[] regPaths =
+        {
+            @"Software\Classes\osu\shell\open\command",
+            @"Software\Classes\osustable.File.osz\shell\open\command",
+            @"osu\shell\open\command"
+        };
+        RegistryKey[] roots = { Registry.CurrentUser, Registry.ClassesRoot };
+
+        foreach (var root in roots)
+        {
+            foreach (var path in regPaths)
+            {
+                try
+                {
+                    using var key = root.OpenSubKey(path);
+                    var raw = key?.GetValue(null) as string;
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string exePath = raw.Trim();
+                    if (exePath.StartsWith("\""))
+                    {
+                        int end = exePath.IndexOf('"', 1);
+                        if (end > 1) exePath = exePath[1..end];
+                    }
+                    else
+                    {
+                        int sp = exePath.IndexOf(' ');
+                        if (sp > 0) exePath = exePath[..sp];
+                    }
+                    var dir = Path.GetDirectoryName(exePath);
+                    if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(Path.Combine(dir, "Songs")))
+                        return dir;
+                }
+                catch { }
+            }
+        }
+        return null;
+    }
+}

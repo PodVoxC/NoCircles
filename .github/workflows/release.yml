@@ -1,0 +1,79 @@
+name: Release NoCircles
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Determine version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
+          $ver = $tag.TrimStart("v")
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Publish self-contained win-x64 NoCircles.exe
+        shell: pwsh
+        run: |
+          dotnet publish OsuMusicPlayer.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -p:Version=${{ steps.meta.outputs.version }} `
+            -o release-out/NoCircles
+
+      - name: Create portable README and ZIP
+        shell: pwsh
+        run: |
+          $readme = @"
+          NoCircles ${{ steps.meta.outputs.tag }} — osu! Music Player
+          =====================================================
+          1. Распакуйте папку в любое место и запустите NoCircles.exe (.NET и браузер не нужны).
+          2. Плеер сам найдёт вашу папку osu! и коллекции. Вручную — кнопка папки в левой панели.
+          3. Обновления проверяются автоматически из https://github.com/PodVoxC/NoCircles/releases
+          "@
+          [System.IO.File]::WriteAllText("release-out/NoCircles/README.txt", $readme, [System.Text.UTF8Encoding]::new($false))
+          Compress-Archive -Path release-out/NoCircles -DestinationPath release-out/NoCircles.zip -CompressionLevel Optimal
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: NoCircles ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            release-out/NoCircles/NoCircles.exe
+            release-out/NoCircles.zip

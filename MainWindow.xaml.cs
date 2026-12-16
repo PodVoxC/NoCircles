@@ -1,0 +1,1602 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using OsuMusicPlayer.Models;
+using OsuMusicPlayer.Services;
+
+namespace OsuMusicPlayer;
+
+public partial class MainWindow : Window
+{
+    private const int WM_HOTKEY = 0x0312;
+    private const int HK_PLAYPAUSE = 9001;
+    private const int HK_NEXT = 9002;
+    private const int HK_PREV = 9003;
+    private const uint VK_MEDIA_NEXT_TRACK = 0xB0;
+    private const uint VK_MEDIA_PREV_TRACK = 0xB1;
+    private const uint VK_MEDIA_PLAY_PAUSE = 0xB3;
+
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    private readonly string _dataDir;
+    private readonly AppSettingsService _settingsSvc;
+    private readonly OsuLibraryService _library;
+    private readonly UserDataService _userData;
+    private readonly LastFmService _lastFm;
+    private readonly AudioPlayerService _audio;
+    private readonly UpdateService _updater;
+    private UpdateInfo? _pendingUpdate;
+    private bool _isUpdating;
+
+    private readonly DispatcherTimer _uiTimer;
+    private readonly DispatcherTimer _searchDebounce;
+    private readonly DispatcherTimer _toastTimer;
+    private System.Windows.Forms.NotifyIcon? _trayIcon;
+    private bool _reallyExiting;
+
+    // Library & view state
+    private List<TrackDto> _allTracks = new();
+    private Dictionary<string, TrackDto> _trackByKey = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<int, double> _randomSeed = new();
+    private HashSet<string> _favSet = new(StringComparer.OrdinalIgnoreCase);
+
+    private string _viewType = "all"; // all | favorites | recent | collection | playlist
+    private string _viewId = "";
+    private string _viewTitle = "Все треки";
+    private List<TrackDto> _filteredTracks = new();
+    private List<TrackRowItem> _displayedRows = new();
+
+    // Playback state
+    private TrackDto? _currentTrack;
+    private List<TrackDto> _playContext = new();
+    private List<TrackDto> _playOrder = new();
+    private int _playOrderIndex = -1;
+    private readonly List<TrackDto> _playHistory = new();
+    private int _historyPos = -1;
+    private readonly ObservableCollection<TrackRowItem> _manualQueue = new();
+    private readonly List<(TrackRowItem Row, int OrderIndex)> _upNextEntries = new();
+    private readonly Random _rng = new();
+    private bool _isSeeking;
+    private bool _suppressNavSelect;
+    private bool _suppressSpeedSlider;
+    private bool _queueVisible;
+
+    // Last.fm scrobble tracking
+    private int _scrobbleTrackId;
+    private long _scrobbleStartUnix;
+    private double _scrobblePlayedSec;
+    private double _scrobbleLastPos;
+    private bool _scrobbleNowPlayingSent;
+    private bool _scrobbleSent;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        App.EnableDarkTitleBar(this);
+
+        string appDir = AppContext.BaseDirectory;
+        _dataDir = AppSettingsService.ResolveWritableDataDir(appDir);
+
+        _settingsSvc = new AppSettingsService(_dataDir);
+        string osuDir = AppSettingsService.DetectOsuDir(appDir, _settingsSvc.Settings.OsuDir);
+        _library = new OsuLibraryService(osuDir, loadImmediately: false);
+        _userData = new UserDataService(_dataDir);
+        _lastFm = new LastFmService(_dataDir);
+        _audio = new AudioPlayerService();
+        _updater = new UpdateService();
+
+        _audio.TrackEnded += () => Dispatcher.BeginInvoke(() => PlayNext(fromEnded: true));
+        _audio.PlaybackError += err => Dispatcher.BeginInvoke(() =>
+        {
+            ShowToast($"Ошибка воспроизведения: {err}");
+            PlayNext(fromEnded: true);
+        });
+
+        _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _uiTimer.Tick += UiTimer_Tick;
+        _uiTimer.Start();
+
+        _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            RebuildFilteredList();
+        };
+
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2400) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            ToastBorder.Visibility = Visibility.Collapsed;
+        };
+
+        QueueListBox.ItemsSource = _manualQueue;
+
+        Loaded += MainWindow_Loaded;
+        Closing += MainWindow_Closing;
+        SourceInitialized += MainWindow_SourceInitialized;
+    }
+
+    private void MainWindow_SourceInitialized(object? sender, EventArgs e)
+    {
+        var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+        source?.AddHook(WndProc);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        RegisterHotKey(hwnd, HK_PLAYPAUSE, 0, VK_MEDIA_PLAY_PAUSE);
+        RegisterHotKey(hwnd, HK_NEXT, 0, VK_MEDIA_NEXT_TRACK);
+        RegisterHotKey(hwnd, HK_PREV, 0, VK_MEDIA_PREV_TRACK);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_HOTKEY)
+        {
+            int id = wParam.ToInt32();
+            if (id == HK_PLAYPAUSE) { TogglePlayPause(); handled = true; }
+            else if (id == HK_NEXT) { PlayNext(false); handled = true; }
+            else if (id == HK_PREV) { PlayPrev(); handled = true; }
+        }
+        return IntPtr.Zero;
+    }
+
+    private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        SetupTrayIcon();
+
+        // Restore saved settings
+        var s = _settingsSvc.Settings;
+        _audio.Volume = s.Volume;
+        VolumeSlider.Value = s.Volume;
+        _suppressSpeedSlider = true;
+        SpeedSlider.Value = Math.Clamp(s.Speed, 0.5, 2.0);
+        ChkPreservePitch.IsChecked = s.PreservePitch;
+        _suppressSpeedSlider = false;
+        _audio.SetSpeedAndPitch(s.Speed, s.PreservePitch);
+
+        foreach (ComboBoxItem item in CmbSort.Items)
+        {
+            if (item.Tag?.ToString() == s.SortMode) { CmbSort.SelectedItem = item; break; }
+        }
+        if (CmbSort.SelectedItem == null) CmbSort.SelectedIndex = 0;
+
+        UpdateToggleButtons();
+        ApplySidebarVisibility();
+        UpdateVolumeUI();
+        UpdateSpeedUI();
+        UpdateLastFmBadge();
+
+        // Show window IMMEDIATELY, then scan library asynchronously on a background thread!
+        TxtLibStats.Text = "Сканирую библиотеку...";
+        TxtViewCount.Text = "Загрузка треков...";
+        EmptyStatePanel.Visibility = Visibility.Visible;
+        TxtEmptyMsg.Text = "Сканирую библиотеку osu! — подождите пару секунд...";
+        BtnEmptyPickFolder.Visibility = Visibility.Collapsed;
+
+        _ = Task.Run(() => _library.Reload()).ContinueWith(t =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                if (t.IsCompletedSuccessfully)
+                {
+                    ApplySnapshot(t.Result);
+                }
+                else
+                {
+                    TxtLibStats.Text = "Ошибка сканирования";
+                    TxtEmptyMsg.Text = "Не удалось просканировать папку — выберите папку osu! вручную";
+                    BtnEmptyPickFolder.Visibility = Visibility.Visible;
+                }
+            });
+        });
+
+        _ = Task.Run(async () =>
+        {
+            await _lastFm.RefreshProfileInfoAsync();
+            await _lastFm.FlushPendingScrobblesAsync();
+            Dispatcher.Invoke(UpdateLastFmBadge);
+        });
+
+        _ = CheckForUpdatesAsync(silent: true);
+    }
+
+    private async Task CheckForUpdatesAsync(bool silent)
+    {
+        var info = await _updater.CheckForUpdateAsync();
+        Dispatcher.Invoke(() =>
+        {
+            if (info != null)
+            {
+                _pendingUpdate = info;
+                BtnUpdate.Content = $"⬇ Обновить до {info.TagName}";
+                BtnUpdate.Visibility = Visibility.Visible;
+                ShowToast($"Доступно обновление NoCircles {info.TagName}");
+            }
+            else if (!silent)
+            {
+                ShowToast($"У вас последняя версия NoCircles ({_updater.CurrentVersionString})");
+            }
+        });
+    }
+
+    private async void BtnUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate == null || _isUpdating) return;
+
+        string notes = string.IsNullOrWhiteSpace(_pendingUpdate.ReleaseNotes)
+            ? ""
+            : $"\n\nЧто нового:\n{_pendingUpdate.ReleaseNotes}";
+        string sizeMb = _pendingUpdate.SizeBytes > 0 ? $" (~{_pendingUpdate.SizeBytes / 1048576.0:0.0} МБ)" : "";
+
+        var answer = System.Windows.MessageBox.Show(
+            $"Обновить NoCircles с {_updater.CurrentVersionString} до {_pendingUpdate.TagName}{sizeMb}?\n\nПриложение автоматически скачает новую версию и перезапустится. Все настройки, плейлисты и Last.fm сохранятся.{notes}",
+            "Обновление NoCircles",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Information);
+
+        if (answer != MessageBoxResult.Yes) return;
+
+        _isUpdating = true;
+        BtnUpdate.IsEnabled = false;
+        BtnUpdate.Content = "⬇ 0%...";
+
+        var progress = new Progress<double>(p =>
+        {
+            BtnUpdate.Content = $"⬇ {(int)(p * 100)}%...";
+        });
+
+        var (ok, err) = await _updater.DownloadAndLaunchUpdaterAsync(_pendingUpdate, progress);
+        if (!ok)
+        {
+            _isUpdating = false;
+            BtnUpdate.IsEnabled = true;
+            BtnUpdate.Content = $"⬇ Обновить до {_pendingUpdate.TagName}";
+            System.Windows.MessageBox.Show($"Не удалось обновить:\n{err}", "NoCircles", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        ExitApp();
+    }
+
+    private void SetupTrayIcon()
+    {
+        _trayIcon = new System.Windows.Forms.NotifyIcon
+        {
+            Icon = CreateTrayIcon(),
+            Text = $"NoCircles {_updater.CurrentVersionString}",
+            Visible = true
+        };
+
+        var menu = new System.Windows.Forms.ContextMenuStrip();
+        menu.Items.Add("Открыть плеер", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
+        menu.Items.Add("Пауза / Воспроизвести", null, (_, _) => Dispatcher.Invoke(TogglePlayPause));
+        menu.Items.Add("Следующий трек", null, (_, _) => Dispatcher.Invoke(() => PlayNext(false)));
+        menu.Items.Add("Проверить обновления", null, (_, _) => Dispatcher.Invoke(() => { RestoreFromTray(); _ = CheckForUpdatesAsync(silent: false); }));
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        menu.Items.Add("Выход", null, (_, _) => Dispatcher.Invoke(ExitApp));
+
+        _trayIcon.ContextMenuStrip = menu;
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+        _trayIcon.MouseClick += (_, me) =>
+        {
+            if (me.Button == System.Windows.Forms.MouseButtons.Left)
+                Dispatcher.Invoke(RestoreFromTray);
+        };
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_reallyExiting)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        CleanupResources();
+    }
+
+    private void ExitApp()
+    {
+        _reallyExiting = true;
+        CleanupResources();
+        System.Windows.Application.Current.Shutdown();
+    }
+
+    private void CleanupResources()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                UnregisterHotKey(hwnd, HK_PLAYPAUSE);
+                UnregisterHotKey(hwnd, HK_NEXT);
+                UnregisterHotKey(hwnd, HK_PREV);
+            }
+        }
+        catch { }
+
+        _uiTimer.Stop();
+        _audio.Dispose();
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+        }
+    }
+
+    // --- Library & Navigation ---
+    private void ApplySnapshot(LibrarySnapshot snap)
+    {
+        _allTracks = snap.Tracks;
+        _trackByKey = new Dictionary<string, TrackDto>(_allTracks.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var t in _allTracks)
+            _trackByKey[t.Key] = t;
+
+        TxtLibStats.Text = $"{_allTracks.Count:N0} треков";
+        SyncFavSet();
+        RebuildSidebar();
+        RebuildFilteredList();
+        GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+    }
+
+    private void SyncFavSet()
+    {
+        var ud = _userData.GetState();
+        _favSet = new HashSet<string>(ud.Favorites, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private void RebuildSidebar()
+    {
+        var ud = _userData.GetState();
+        var snap = _library.GetSnapshot();
+
+        _suppressNavSelect = true;
+
+        var mainItems = new List<SidebarNavItem>
+        {
+            new() { Type = "all", Id = "", Icon = "♫", Title = "Все треки", Count = _allTracks.Count },
+            new() { Type = "favorites", Id = "", Icon = "♥", Title = "Избранное", Count = ud.Favorites.Count },
+            new() { Type = "recent", Id = "", Icon = "◷", Title = "Недавние", Count = ud.Recent.Count }
+        };
+        NavMainList.ItemsSource = mainItems;
+
+        var plItems = ud.Playlists.Select(p => new SidebarNavItem
+        {
+            Type = "playlist",
+            Id = p.Id,
+            Icon = "▤",
+            Title = p.Name,
+            Count = p.TrackKeys.Count
+        }).ToList();
+        NavPlaylistList.ItemsSource = plItems;
+
+        var colItems = snap.Collections.Select(c => new SidebarNavItem
+        {
+            Type = "collection",
+            Id = c.Id.ToString(),
+            Icon = "◎",
+            Title = c.Name,
+            Count = c.TrackCount
+        }).ToList();
+        NavCollectionList.ItemsSource = colItems;
+
+        // Re-select active item
+        NavMainList.SelectedItem = mainItems.FirstOrDefault(x => x.Type == _viewType);
+        NavPlaylistList.SelectedItem = _viewType == "playlist" ? plItems.FirstOrDefault(x => x.Id == _viewId) : null;
+        NavCollectionList.SelectedItem = _viewType == "collection" ? colItems.FirstOrDefault(x => x.Id == _viewId) : null;
+
+        _suppressNavSelect = false;
+    }
+
+    // --- Custom Titlebar & Sidebar Toggle ---
+    private void BtnWinMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void BtnWinMaximize_Click(object sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
+
+    private void BtnWinClose_Click(object sender, RoutedEventArgs e) => Close();
+
+    private static readonly Geometry GeoWinMax = Geometry.Parse("M0.5,0.5 H9.5 V9.5 H0.5 Z");
+    private static readonly Geometry GeoWinRestore = Geometry.Parse("M2.5,0.5 H9.5 V7.5 M0.5,2.5 H7.5 V9.5 H0.5 Z");
+    private static readonly Geometry GeoVolHigh = Geometry.Parse("M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M16,8.5 C17.5,10 17.5,14 16,15.5 M18.8,6 C21.5,9 21.5,15 18.8,18");
+    private static readonly Geometry GeoVolLow = Geometry.Parse("M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M16,8.5 C17.5,10 17.5,14 16,15.5");
+    private static readonly Geometry GeoVolMute = Geometry.Parse("M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M16,9 L21,15 M21,9 L16,15");
+
+    private void Window_StateChanged(object? sender, EventArgs e)
+    {
+        bool max = WindowState == WindowState.Maximized;
+        RootBorder.Margin = max ? new Thickness(7) : new Thickness(0);
+        RootBorder.BorderThickness = max ? new Thickness(0) : new Thickness(1);
+        PathWinMaximize.Data = max ? GeoWinRestore : GeoWinMax;
+        BtnWinMaximize.ToolTip = max ? "Восстановить" : "Развернуть";
+    }
+
+    private void BtnToggleSidebar_Click(object sender, RoutedEventArgs e)
+    {
+        _settingsSvc.Settings.SidebarVisible = !_settingsSvc.Settings.SidebarVisible;
+        _settingsSvc.Save();
+        ApplySidebarVisibility();
+    }
+
+    private void ApplySidebarVisibility()
+    {
+        bool vis = _settingsSvc.Settings.SidebarVisible;
+        SidebarCol.Width = vis ? new GridLength(264) : new GridLength(0);
+        SidebarPanel.Visibility = vis ? Visibility.Visible : Visibility.Collapsed;
+        BtnToggleSidebar.Foreground = vis
+            ? (System.Windows.Media.Brush)FindResource("AccentBrush")
+            : (System.Windows.Media.Brush)FindResource("MutedBrush");
+    }
+
+    private void SidebarList_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        SidebarScroll.ScrollToVerticalOffset(SidebarScroll.VerticalOffset - e.Delta * 0.5);
+        e.Handled = true;
+    }
+
+    private void NavList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressNavSelect) return;
+        if (sender is not System.Windows.Controls.ListBox lb || lb.SelectedItem is not SidebarNavItem item) return;
+
+        _suppressNavSelect = true;
+        if (lb != NavMainList) NavMainList.SelectedItem = null;
+        if (lb != NavPlaylistList) NavPlaylistList.SelectedItem = null;
+        if (lb != NavCollectionList) NavCollectionList.SelectedItem = null;
+        _suppressNavSelect = false;
+
+        _viewType = item.Type;
+        _viewId = item.Id;
+        _viewTitle = item.Title;
+        TxtViewTitle.Text = _viewTitle;
+        RebuildFilteredList();
+    }
+
+    private List<TrackDto> GetBaseTracksForView()
+    {
+        var ud = _userData.GetState();
+        if (_viewType == "all") return _allTracks;
+        if (_viewType == "favorites")
+            return ud.Favorites.Select(k => _trackByKey.TryGetValue(k, out var t) ? t : null).Where(t => t != null).Cast<TrackDto>().ToList();
+        if (_viewType == "recent")
+            return ud.Recent.Select(k => _trackByKey.TryGetValue(k, out var t) ? t : null).Where(t => t != null).Cast<TrackDto>().ToList();
+        if (_viewType == "collection" && int.TryParse(_viewId, out int cid))
+            return _allTracks.Where(t => t.Collections.Contains(cid)).ToList();
+        if (_viewType == "playlist")
+        {
+            var pl = ud.Playlists.FirstOrDefault(p => p.Id == _viewId);
+            if (pl == null) return new List<TrackDto>();
+            return pl.TrackKeys.Select(k => _trackByKey.TryGetValue(k, out var t) ? t : null).Where(t => t != null).Cast<TrackDto>().ToList();
+        }
+        return _allTracks;
+    }
+
+    private void RebuildFilteredList()
+    {
+        var baseList = GetBaseTracksForView();
+        string q = (TxtSearch.Text ?? "").Trim().ToLowerInvariant();
+
+        if (string.IsNullOrEmpty(q))
+        {
+            _filteredTracks = new List<TrackDto>(baseList);
+        }
+        else
+        {
+            var terms = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            _filteredTracks = baseList.Where(t =>
+            {
+                foreach (var term in terms)
+                {
+                    if (!t.Title.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !t.Artist.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !t.TitleUnicode.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !t.ArtistUnicode.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !t.Source.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !t.Creator.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !t.Tags.Contains(term, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+                return true;
+            }).ToList();
+        }
+
+        string sortMode = _settingsSvc.Settings.SortMode;
+        bool useUni = _settingsSvc.Settings.UseUnicode;
+        if (!(_viewType == "recent" && sortMode == "added"))
+        {
+            if (sortMode == "added")
+                _filteredTracks.Sort((a, b) => b.AddedTicks.CompareTo(a.AddedTicks));
+            else if (sortMode == "title")
+                _filteredTracks.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(DisplayTitle(a, useUni), DisplayTitle(b, useUni)));
+            else if (sortMode == "artist")
+                _filteredTracks.Sort((a, b) =>
+                {
+                    int c = StringComparer.OrdinalIgnoreCase.Compare(DisplayArtist(a, useUni), DisplayArtist(b, useUni));
+                    return c != 0 ? c : StringComparer.OrdinalIgnoreCase.Compare(DisplayTitle(a, useUni), DisplayTitle(b, useUni));
+                });
+            else if (sortMode == "duration")
+                _filteredTracks.Sort((a, b) => b.DurationMs.CompareTo(a.DurationMs));
+            else if (sortMode == "bpm")
+                _filteredTracks.Sort((a, b) => b.Bpm.CompareTo(a.Bpm));
+            else if (sortMode == "random")
+            {
+                if (_randomSeed.Count < _allTracks.Count) RegenerateRandomSeed();
+                _filteredTracks.Sort((a, b) =>
+                    (_randomSeed.TryGetValue(a.Id, out var ra) ? ra : 0).CompareTo(_randomSeed.TryGetValue(b.Id, out var rb) ? rb : 0));
+            }
+        }
+
+        _displayedRows = new List<TrackRowItem>(_filteredTracks.Count);
+        int curId = _currentTrack?.Id ?? -1;
+        for (int i = 0; i < _filteredTracks.Count; i++)
+        {
+            var t = _filteredTracks[i];
+            _displayedRows.Add(new TrackRowItem(t, i + 1, useUni, _favSet.Contains(t.Key), t.Id == curId));
+        }
+
+        TrackListView.ItemsSource = _displayedRows;
+        TxtViewCount.Text = $"{_filteredTracks.Count:N0} треков";
+
+        bool empty = _filteredTracks.Count == 0;
+        EmptyStatePanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (empty && _allTracks.Count == 0)
+        {
+            TxtEmptyMsg.Text = "Папка osu! не найдена автоматически — укажите её вручную";
+            BtnEmptyPickFolder.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            TxtEmptyMsg.Text = "Ничего не найдено";
+            BtnEmptyPickFolder.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RegenerateRandomSeed()
+    {
+        _randomSeed.Clear();
+        foreach (var t in _allTracks) _randomSeed[t.Id] = _rng.NextDouble();
+    }
+
+    private static string DisplayTitle(TrackDto t, bool uni) =>
+        (uni && !string.IsNullOrWhiteSpace(t.TitleUnicode)) ? t.TitleUnicode : t.Title;
+
+    private static string DisplayArtist(TrackDto t, bool uni) =>
+        (uni && !string.IsNullOrWhiteSpace(t.ArtistUnicode)) ? t.ArtistUnicode : t.Artist;
+
+        // --- Queue & Play Order Generation ---
+    private void RebuildPlayOrder(TrackDto? anchorTrack)
+    {
+        var source = _playContext.Count > 0 ? _playContext : _filteredTracks;
+        _playOrder = new List<TrackDto>(source);
+
+        if (_playOrder.Count == 0)
+        {
+            _playOrderIndex = -1;
+            RefreshUpNextQueue();
+            return;
+        }
+
+        if (_settingsSvc.Settings.Shuffle)
+        {
+            // Fisher-Yates shuffle
+            for (int i = _playOrder.Count - 1; i > 0; i--)
+            {
+                int j = _rng.Next(i + 1);
+                (_playOrder[i], _playOrder[j]) = (_playOrder[j], _playOrder[i]);
+            }
+
+            if (anchorTrack != null)
+            {
+                int idx = _playOrder.FindIndex(t => t.Id == anchorTrack.Id);
+                if (idx > 0)
+                {
+                    (_playOrder[0], _playOrder[idx]) = (_playOrder[idx], _playOrder[0]);
+                }
+                _playOrderIndex = idx >= 0 ? 0 : -1;
+            }
+            else
+            {
+                _playOrderIndex = -1;
+            }
+        }
+        else
+        {
+            _playOrderIndex = anchorTrack != null ? _playOrder.FindIndex(t => t.Id == anchorTrack.Id) : -1;
+        }
+
+        RefreshUpNextQueue();
+    }
+
+    private void RefreshUpNextQueue()
+    {
+        ManualQueueSection.Visibility = _manualQueue.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        bool shuf = _settingsSvc.Settings.Shuffle;
+        TxtUpNextHeader.Text = shuf ? "ДАЛЕЕ (СЛУЧАЙНАЯ ОЧЕРЕДЬ)" : "ДАЛЕЕ ПО СПИСКУ";
+
+        _upNextEntries.Clear();
+        var items = new List<TrackRowItem>(50);
+        if (_playOrder.Count > 0)
+        {
+            bool uni = _settingsSvc.Settings.UseUnicode;
+            bool wrap = _settingsSvc.Settings.RepeatMode == "all";
+            int maxShow = Math.Min(50, _playOrder.Count - (_playOrderIndex >= 0 ? 1 : 0));
+            int curPos = _playOrderIndex;
+
+            for (int step = 1; step <= maxShow; step++)
+            {
+                int idx = curPos + step;
+                if (idx >= _playOrder.Count)
+                {
+                    if (!wrap) break;
+                    idx %= _playOrder.Count;
+                    if (idx == curPos) break;
+                }
+                var tr = _playOrder[idx];
+                var row = new TrackRowItem(tr, step, uni, _favSet.Contains(tr.Key), false);
+                items.Add(row);
+                _upNextEntries.Add((row, idx));
+            }
+        }
+        UpNextListBox.ItemsSource = items;
+    }
+
+    // --- Playback ---
+    private void PlayTrack(TrackDto track, bool recordHistory = true)
+    {
+        if (recordHistory)
+        {
+            if (_historyPos >= 0 && _historyPos < _playHistory.Count - 1)
+                _playHistory.RemoveRange(_historyPos + 1, _playHistory.Count - _historyPos - 1);
+            if (_playHistory.Count == 0 || _playHistory[^1].Id != track.Id)
+            {
+                _playHistory.Add(track);
+                if (_playHistory.Count > 500) _playHistory.RemoveAt(0);
+            }
+            _historyPos = _playHistory.Count - 1;
+        }
+
+        _currentTrack = track;
+        ResetScrobbleState(track);
+
+        if (!_audio.LoadAndPlay(track.FullAudioPath))
+            return;
+
+        UpdateNowPlayingUI();
+        UpdatePlayingRowHighlights();
+        RefreshUpNextQueue();
+
+        _userData.RecordRecent(track.Key);
+        RebuildSidebar();
+    }
+
+    private void ResetScrobbleState(TrackDto track)
+    {
+        _scrobbleTrackId = track.Id;
+        _scrobbleStartUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        _scrobblePlayedSec = 0;
+        _scrobbleLastPos = 0;
+        _scrobbleNowPlayingSent = false;
+        _scrobbleSent = false;
+    }
+
+    private void UpdatePlayingRowHighlights()
+    {
+        int curId = _currentTrack?.Id ?? -1;
+        foreach (var row in _displayedRows)
+            row.IsPlaying = row.Track.Id == curId;
+    }
+
+    private void UpdateNowPlayingUI()
+    {
+        if (_currentTrack == null) return;
+        bool uni = _settingsSvc.Settings.UseUnicode;
+        string title = DisplayTitle(_currentTrack, uni);
+        string artist = DisplayArtist(_currentTrack, uni);
+
+        Title = $"{title} — {artist} | NoCircles";
+        TxtTitleBarTrack.Text = $"·  {title} — {artist}";
+        TxtBarTitle.Text = title;
+        TxtBarArtist.Text = artist;
+        TxtNpTitle.Text = title;
+        TxtNpArtist.Text = artist;
+
+        var extras = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_currentTrack.Source)) extras.Add($"Источник: {_currentTrack.Source}");
+        if (!string.IsNullOrWhiteSpace(_currentTrack.Creator)) extras.Add($"Маппер: {_currentTrack.Creator}");
+        if (_currentTrack.Bpm > 0) extras.Add($"{_currentTrack.Bpm} BPM");
+        TxtNpExtra.Text = string.Join(" · ", extras);
+        BtnNpOsuLink.Visibility = _currentTrack.SetId > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        UpdateBarLikeUI();
+        UpdatePlayPauseIcon();
+
+        // Load cover asynchronously without blocking UI
+        int trackId = _currentTrack.Id;
+        Task.Run(() => _library.GetCoverPath(trackId)).ContinueWith(t =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                if (_currentTrack?.Id != trackId) return;
+                LoadCoverBitmap(t.Result);
+            });
+        });
+    }
+
+    private void LoadCoverBitmap(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            BarCoverImage.Source = null;
+            NpCoverImage.Source = null;
+            AmbientBgImage.Source = null;
+            NpBgImage.Source = null;
+            return;
+        }
+        try
+        {
+            var small = LoadFrozenBitmap(path, 120);
+            var large = LoadFrozenBitmap(path, 640);
+            BarCoverImage.Source = small;
+            NpCoverImage.Source = large;
+            AmbientBgImage.Source = small;
+            NpBgImage.Source = large;
+        }
+        catch
+        {
+            BarCoverImage.Source = null;
+            NpCoverImage.Source = null;
+        }
+    }
+
+    private static BitmapImage LoadFrozenBitmap(string path, int decodeWidth)
+    {
+        var bmp = new BitmapImage();
+        bmp.BeginInit();
+        bmp.CacheOption = BitmapCacheOption.OnLoad;
+        bmp.DecodePixelWidth = decodeWidth;
+        bmp.UriSource = new Uri(path, UriKind.Absolute);
+        bmp.EndInit();
+        bmp.Freeze();
+        return bmp;
+    }
+
+    private void UpdatePlayPauseIcon()
+    {
+        bool playing = _audio.IsPlaying;
+        PathPlay.Visibility = playing ? Visibility.Collapsed : Visibility.Visible;
+        PathPause.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UiTimer_Tick(object? sender, EventArgs e)
+    {
+        UpdatePlayPauseIcon();
+        if (!_audio.HasTrack) return;
+
+        var cur = _audio.CurrentTime;
+        var tot = _audio.TotalTime;
+        double durSec = tot.TotalSeconds;
+
+        if (!_isSeeking)
+        {
+            TxtTimeCurrent.Text = TrackRowItem.FormatTime(cur.TotalSeconds);
+            TxtTimeTotal.Text = TrackRowItem.FormatTime(durSec);
+            if (durSec > 0)
+                SeekSlider.Value = Math.Clamp((cur.TotalSeconds / durSec) * 1000.0, 0, 1000);
+        }
+
+        // Last.fm Now Playing & Scrobble tracker
+        if (_currentTrack != null && _scrobbleTrackId == _currentTrack.Id && _audio.IsPlaying)
+        {
+            double pos = cur.TotalSeconds;
+            double dt = pos - _scrobbleLastPos;
+            if (dt > 0 && dt < 2.5)
+                _scrobblePlayedSec += dt / Math.Max(0.5, _audio.Speed);
+            _scrobbleLastPos = pos;
+
+            var lfmSt = _lastFm.GetStatus();
+            if (lfmSt.Connected && lfmSt.Enabled)
+            {
+                if (!_scrobbleNowPlayingSent && _scrobblePlayedSec >= 2.0)
+                {
+                    _scrobbleNowPlayingSent = true;
+                    var tr = _currentTrack;
+                    _ = _lastFm.UpdateNowPlayingAsync(tr.Artist, tr.Title, (int)Math.Round(durSec));
+                }
+
+                double threshold = Math.Min(durSec * 0.5, 240.0);
+                if (!_scrobbleSent && durSec > 30.0 && _scrobblePlayedSec >= threshold)
+                {
+                    _scrobbleSent = true;
+                    var tr = _currentTrack;
+                    long ts = _scrobbleStartUnix;
+                    int dSec = (int)Math.Round(durSec);
+                    _ = Task.Run(async () =>
+                    {
+                        var res = await _lastFm.ScrobbleAsync(tr.Artist, tr.Title, ts, dSec);
+                        Dispatcher.Invoke(() =>
+                        {
+                            UpdateLastFmBadge();
+                            if (res.Ok) ShowToast($"Last.fm: заскробблено «{DisplayTitle(tr, _settingsSvc.Settings.UseUnicode)}»");
+                            else if (res.Queued) ShowToast("Last.fm оффлайн: скроббл сохранён в очередь");
+                        });
+                    });
+                }
+            }
+        }
+        else if (_currentTrack != null && _scrobbleTrackId == _currentTrack.Id)
+        {
+            _scrobbleLastPos = cur.TotalSeconds;
+        }
+    }
+
+    private void PlayNext(bool fromEnded)
+    {
+        var s = _settingsSvc.Settings;
+        if (fromEnded && s.RepeatMode == "one" && _currentTrack != null)
+        {
+            PlayTrack(_currentTrack, recordHistory: false);
+            return;
+        }
+
+        if (_manualQueue.Count > 0)
+        {
+            var nextRow = _manualQueue[0];
+            _manualQueue.RemoveAt(0);
+            PlayTrack(nextRow.Track);
+            return;
+        }
+
+        // If user stepped back in history, walk forward through history first
+        if (_historyPos >= 0 && _historyPos < _playHistory.Count - 1)
+        {
+            _historyPos++;
+            var nextHist = _playHistory[_historyPos];
+            int oi = _playOrder.FindIndex(t => t.Id == nextHist.Id);
+            if (oi >= 0) _playOrderIndex = oi;
+            PlayTrack(nextHist, recordHistory: false);
+            return;
+        }
+
+        if (_playOrder.Count == 0)
+        {
+            _playContext = new List<TrackDto>(_filteredTracks);
+            RebuildPlayOrder(_currentTrack);
+        }
+        if (_playOrder.Count == 0) return;
+
+        int nextIdx = _playOrderIndex + 1;
+        if (nextIdx >= _playOrder.Count)
+        {
+            if (s.RepeatMode == "all" || !fromEnded)
+            {
+                if (s.Shuffle) RebuildPlayOrder(null);
+                nextIdx = 0;
+            }
+            else
+            {
+                return;
+            }
+        }
+        _playOrderIndex = nextIdx;
+        PlayTrack(_playOrder[_playOrderIndex]);
+    }
+
+    private void PlayPrev()
+    {
+        if (_audio.HasTrack && _audio.CurrentTime.TotalSeconds > 3.0)
+        {
+            _audio.Seek(TimeSpan.Zero);
+            return;
+        }
+
+        // Walk back through exact playback history (works in Shuffle and normal modes!)
+        if (_historyPos > 0)
+        {
+            _historyPos--;
+            var prevHist = _playHistory[_historyPos];
+            int oi = _playOrder.FindIndex(t => t.Id == prevHist.Id);
+            if (oi >= 0) _playOrderIndex = oi;
+            PlayTrack(prevHist, recordHistory: false);
+            return;
+        }
+
+        if (_playOrder.Count == 0) return;
+        _playOrderIndex = (_playOrderIndex - 1 + _playOrder.Count) % _playOrder.Count;
+        PlayTrack(_playOrder[_playOrderIndex]);
+    }
+
+    private void TogglePlayPause()
+    {
+        if (!_audio.HasTrack)
+        {
+            if (_filteredTracks.Count > 0)
+            {
+                _playContext = new List<TrackDto>(_filteredTracks);
+                RebuildPlayOrder(null);
+                _playOrderIndex = 0;
+                PlayTrack(_playOrder[0]);
+            }
+            return;
+        }
+
+        if (_audio.IsPlaying) _audio.Pause();
+        else _audio.Play();
+        UpdatePlayPauseIcon();
+    }
+
+    // --- UI Event Handlers ---
+    private void TrackListView_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (TrackListView.SelectedItem is not TrackRowItem row) return;
+        _playContext = new List<TrackDto>(_filteredTracks);
+        RebuildPlayOrder(row.Track);
+        PlayTrack(row.Track);
+    }
+
+    private void TrackListView_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && TrackListView.SelectedItem is TrackRowItem row)
+        {
+            _playContext = new List<TrackDto>(_filteredTracks);
+            RebuildPlayOrder(row.Track);
+            PlayTrack(row.Track);
+            e.Handled = true;
+        }
+    }
+
+    private void BtnPlay_Click(object sender, RoutedEventArgs e) => TogglePlayPause();
+    private void BtnNext_Click(object sender, RoutedEventArgs e) => PlayNext(false);
+    private void BtnPrev_Click(object sender, RoutedEventArgs e) => PlayPrev();
+
+    private void BtnShuffle_Click(object sender, RoutedEventArgs e)
+    {
+        _settingsSvc.Settings.Shuffle = !_settingsSvc.Settings.Shuffle;
+        _settingsSvc.Save();
+        UpdateToggleButtons();
+        if (_playContext.Count == 0) _playContext = new List<TrackDto>(_filteredTracks);
+        RebuildPlayOrder(_currentTrack);
+        ShowToast(_settingsSvc.Settings.Shuffle
+            ? $"Случайная очередь сгенерирована ({_playOrder.Count:N0} треков)"
+            : "Случайный порядок выключен");
+    }
+
+    private void BtnShufflePlay_Click(object sender, RoutedEventArgs e)
+    {
+        if (_filteredTracks.Count == 0) return;
+        _settingsSvc.Settings.Shuffle = true;
+        _settingsSvc.Save();
+        UpdateToggleButtons();
+        _playContext = new List<TrackDto>(_filteredTracks);
+        RebuildPlayOrder(null);
+        _playOrderIndex = 0;
+        PlayTrack(_playOrder[0]);
+        ShowToast($"Случайная очередь сгенерирована ({_playOrder.Count:N0} треков)");
+    }
+
+    private void BtnReshuffleQueue_Click(object sender, RoutedEventArgs e)
+    {
+        _settingsSvc.Settings.Shuffle = true;
+        _settingsSvc.Save();
+        UpdateToggleButtons();
+        if (_playContext.Count == 0) _playContext = new List<TrackDto>(_filteredTracks);
+        RebuildPlayOrder(_currentTrack);
+        ShowToast("Очередь перемешана заново");
+    }
+
+    private void BtnRepeat_Click(object sender, RoutedEventArgs e)
+    {
+        _settingsSvc.Settings.RepeatMode = _settingsSvc.Settings.RepeatMode switch
+        {
+            "all" => "one",
+            "one" => "off",
+            _ => "all"
+        };
+        _settingsSvc.Save();
+        UpdateToggleButtons();
+        RefreshUpNextQueue();
+    }
+
+    private void UpdateToggleButtons()
+    {
+        var s = _settingsSvc.Settings;
+        var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+        var muted = (System.Windows.Media.Brush)FindResource("MutedBrush");
+
+        BtnShuffle.Foreground = s.Shuffle ? accent : muted;
+        BtnRepeat.Foreground = s.RepeatMode != "off" ? accent : muted;
+        BadgeRepeatOne.Visibility = s.RepeatMode == "one" ? Visibility.Visible : Visibility.Collapsed;
+        BtnRepeat.ToolTip = s.RepeatMode == "one" ? "Повтор одного трека" : s.RepeatMode == "all" ? "Повтор списка" : "Повтор выключен";
+        BtnUnicode.Foreground = s.UseUnicode ? accent : muted;
+    }
+
+    private static void SetSliderFromMouse(Slider slider, System.Windows.Input.MouseEventArgs e)
+    {
+        double trackWidth = slider.ActualWidth - 13.0;
+        if (trackWidth <= 1.0) return;
+        double x = e.GetPosition(slider).X - 6.5;
+        double ratio = Math.Clamp(x / trackWidth, 0.0, 1.0);
+        double val = slider.Minimum + ratio * (slider.Maximum - slider.Minimum);
+        if (slider.IsSnapToTickEnabled && slider.TickFrequency > 0)
+            val = Math.Round(val / slider.TickFrequency) * slider.TickFrequency;
+        slider.Value = Math.Clamp(val, slider.Minimum, slider.Maximum);
+    }
+
+    private void DragSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Slider slider) return;
+        SetSliderFromMouse(slider, e);
+        Mouse.Capture(slider);
+        e.Handled = true;
+    }
+
+    private void DragSlider_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (sender is Slider slider && Mouse.Captured == slider && e.LeftButton == MouseButtonState.Pressed)
+        {
+            SetSliderFromMouse(slider, e);
+            e.Handled = true;
+        }
+    }
+
+    private void DragSlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is Slider slider && Mouse.Captured == slider)
+        {
+            SetSliderFromMouse(slider, e);
+            Mouse.Capture(null);
+            e.Handled = true;
+        }
+    }
+
+    private void VolumeSlider_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        double step = e.Delta > 0 ? 0.05 : -0.05;
+        VolumeSlider.Value = Math.Clamp(VolumeSlider.Value + step, 0.0, 1.0);
+        e.Handled = true;
+    }
+
+    private void SeekSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _isSeeking = true;
+        SetSliderFromMouse(SeekSlider, e);
+        Mouse.Capture(SeekSlider);
+        e.Handled = true;
+    }
+
+    private void SeekSlider_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (Mouse.Captured == SeekSlider && e.LeftButton == MouseButtonState.Pressed)
+        {
+            SetSliderFromMouse(SeekSlider, e);
+            e.Handled = true;
+        }
+    }
+
+    private void SeekSlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (Mouse.Captured == SeekSlider)
+        {
+            SetSliderFromMouse(SeekSlider, e);
+            Mouse.Capture(null);
+        }
+        if (_audio.HasTrack && _audio.TotalTime.TotalSeconds > 0)
+        {
+            double targetSec = (SeekSlider.Value / 1000.0) * _audio.TotalTime.TotalSeconds;
+            _audio.Seek(TimeSpan.FromSeconds(targetSec));
+            _scrobbleLastPos = targetSec;
+        }
+        _isSeeking = false;
+        e.Handled = true;
+    }
+
+    private void SeekSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isSeeking && _audio.HasTrack)
+            TxtTimeCurrent.Text = TrackRowItem.FormatTime((SeekSlider.Value / 1000.0) * _audio.TotalTime.TotalSeconds);
+    }
+
+    private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_audio == null) return;
+        _audio.Muted = false;
+        _audio.Volume = (float)VolumeSlider.Value;
+        _settingsSvc.Settings.Volume = _audio.Volume;
+        _settingsSvc.Save();
+        UpdateVolumeUI();
+    }
+
+    private void BtnMute_Click(object sender, RoutedEventArgs e)
+    {
+        _audio.Muted = !_audio.Muted;
+        UpdateVolumeUI();
+    }
+
+    private void UpdateVolumeUI()
+    {
+        bool muted = _audio.Muted || _audio.Volume <= 0.001f;
+        PathVolume.Data = muted ? GeoVolMute : _audio.Volume < 0.45f ? GeoVolLow : GeoVolHigh;
+        BtnMute.Foreground = muted
+            ? (System.Windows.Media.Brush)FindResource("AccentBrush")
+            : (System.Windows.Media.Brush)FindResource("MutedBrush");
+    }
+
+    // --- Speed / Nightcore ---
+    private void BtnSpeed_Click(object sender, RoutedEventArgs e) => SpeedPopup.IsOpen = !SpeedPopup.IsOpen;
+
+    private void SpeedPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button b || b.Tag is not string tag) return;
+        var parts = tag.Split('|');
+        double sp = double.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture);
+        bool pitch = parts[1] == "1";
+
+        _suppressSpeedSlider = true;
+        SpeedSlider.Value = sp;
+        ChkPreservePitch.IsChecked = pitch;
+        _suppressSpeedSlider = false;
+        ApplySpeedFromControls();
+    }
+
+    private void SpeedSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressSpeedSlider || _audio == null) return;
+        ApplySpeedFromControls();
+    }
+
+    private void ChkPreservePitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSpeedSlider || _audio == null) return;
+        ApplySpeedFromControls();
+    }
+
+    private void ApplySpeedFromControls()
+    {
+        double sp = Math.Round(SpeedSlider.Value, 2);
+        bool pitch = ChkPreservePitch.IsChecked == true;
+        _audio.SetSpeedAndPitch(sp, pitch);
+        _settingsSvc.Settings.Speed = sp;
+        _settingsSvc.Settings.PreservePitch = pitch;
+        _settingsSvc.Save();
+        UpdateSpeedUI();
+    }
+
+    private void UpdateSpeedUI()
+    {
+        double sp = _audio.Speed;
+        bool pitch = _audio.PreservePitch;
+        TxtSpeedVal.Text = $"{sp:0.00}x";
+        string label = $"{sp:0.##}x" + (!pitch && Math.Abs(sp - 1.0) > 0.01 ? " NC" : "");
+        BtnSpeed.Content = label;
+        bool modified = Math.Abs(sp - 1.0) > 0.01 || !pitch;
+        BtnSpeed.Background = modified
+            ? (System.Windows.Media.Brush)FindResource("AccentBrush")
+            : new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
+    }
+
+    // --- Favorites, Playlists, Queue, Folder ---
+    private void ToggleFavorite(TrackDto track)
+    {
+        bool added = _userData.ToggleFavorite(track.Key);
+        SyncFavSet();
+        UpdateBarLikeUI();
+
+        foreach (var row in _displayedRows)
+            if (row.Track.Key.Equals(track.Key, StringComparison.OrdinalIgnoreCase))
+                row.IsLiked = added;
+
+        if (_viewType == "favorites") RebuildFilteredList();
+        RebuildSidebar();
+
+        _ = _lastFm.SetLoveAsync(track.Artist, track.Title, added);
+        ShowToast(added ? "Добавлено в избранное" : "Убрано из избранного");
+    }
+
+    private void UpdateBarLikeUI()
+    {
+        var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+        var muted = (System.Windows.Media.Brush)FindResource("MutedBrush");
+        bool liked = _currentTrack != null && _favSet.Contains(_currentTrack.Key);
+        BtnBarLike.Foreground = liked ? accent : muted;
+        PathBarLike.Fill = liked ? accent : System.Windows.Media.Brushes.Transparent;
+    }
+
+    private void BtnBarLike_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentTrack != null) ToggleFavorite(_currentTrack);
+    }
+
+    private void RowLike_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is TrackRowItem row)
+            ToggleFavorite(row.Track);
+    }
+
+    private void RowQueue_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is TrackRowItem row)
+        {
+            _manualQueue.Add(row);
+            RefreshUpNextQueue();
+            ShowToast($"В очереди: {row.DisplayTitle}");
+        }
+    }
+
+    private void RowFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is TrackRowItem row)
+            OpenTrackFolder(row.Track);
+    }
+
+    private void BtnBarFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentTrack != null) OpenTrackFolder(_currentTrack);
+    }
+
+    private static void OpenTrackFolder(TrackDto track)
+    {
+        if (!File.Exists(track.FullAudioPath)) return;
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{track.FullAudioPath}\"") { UseShellExecute = true }); }
+        catch { }
+    }
+
+    private void BtnNewPlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        string? name = PromptText("Новый плейлист", "Введите название плейлиста:");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var pl = _userData.CreatePlaylist(name);
+        RebuildSidebar();
+        ShowToast($"Плейлист «{pl.Name}» создан");
+    }
+
+    private void BtnDeletePlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not FrameworkElement fe || fe.Tag is not string id) return;
+        if (System.Windows.MessageBox.Show("Удалить этот плейлист?", "NoCircles", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        _userData.DeletePlaylist(id);
+        if (_viewType == "playlist" && _viewId == id)
+        {
+            _viewType = "all";
+            _viewId = "";
+            _viewTitle = "Все треки";
+            TxtViewTitle.Text = _viewTitle;
+        }
+        RebuildSidebar();
+        RebuildFilteredList();
+    }
+
+    private void RowPlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not TrackRowItem row) return;
+        if (_viewType == "playlist")
+        {
+            _userData.RemoveFromPlaylist(_viewId, row.Track.Key);
+            RebuildSidebar();
+            RebuildFilteredList();
+            ShowToast("Убрано из плейлиста");
+            return;
+        }
+
+        var playlists = _userData.GetState().Playlists;
+        if (playlists.Count == 0)
+        {
+            string? name = PromptText("Создать плейлист", $"Плейлистов пока нет. Создать новый и добавить «{row.DisplayTitle}»?");
+            if (string.IsNullOrWhiteSpace(name)) return;
+            var created = _userData.CreatePlaylist(name);
+            _userData.AddToPlaylist(created.Id, row.Track.Key);
+            RebuildSidebar();
+            ShowToast($"Добавлено в «{created.Name}»");
+            return;
+        }
+
+        var menu = new System.Windows.Controls.ContextMenu();
+        foreach (var pl in playlists)
+        {
+            var mi = new System.Windows.Controls.MenuItem { Header = $"{pl.Name} ({pl.TrackKeys.Count})" };
+            var plRef = pl;
+            mi.Click += (_, _) =>
+            {
+                _userData.AddToPlaylist(plRef.Id, row.Track.Key);
+                RebuildSidebar();
+                ShowToast($"Добавлено в «{plRef.Name}»");
+            };
+            menu.Items.Add(mi);
+        }
+        menu.Items.Add(new Separator());
+        var createMi = new System.Windows.Controls.MenuItem { Header = "+ Создать новый плейлист..." };
+        createMi.Click += (_, _) =>
+        {
+            string? name = PromptText("Новый плейлист", "Название плейлиста:");
+            if (string.IsNullOrWhiteSpace(name)) return;
+            var created = _userData.CreatePlaylist(name);
+            _userData.AddToPlaylist(created.Id, row.Track.Key);
+            RebuildSidebar();
+            ShowToast($"Добавлено в «{created.Name}»");
+        };
+        menu.Items.Add(createMi);
+        menu.IsOpen = true;
+    }
+
+    private void BtnToggleQueue_Click(object sender, RoutedEventArgs e)
+    {
+        _queueVisible = !_queueVisible;
+        QueueCol.Width = _queueVisible ? new GridLength(300) : new GridLength(0);
+        if (_queueVisible)
+        {
+            if (_playOrder.Count == 0 && _filteredTracks.Count > 0)
+            {
+                _playContext = new List<TrackDto>(_filteredTracks);
+                RebuildPlayOrder(_currentTrack);
+            }
+            else
+            {
+                RefreshUpNextQueue();
+            }
+        }
+    }
+
+    private void BtnClearQueue_Click(object sender, RoutedEventArgs e)
+    {
+        _manualQueue.Clear();
+        RefreshUpNextQueue();
+    }
+
+    private void QueueRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is TrackRowItem row)
+        {
+            _manualQueue.Remove(row);
+            RefreshUpNextQueue();
+        }
+    }
+
+    private void QueueListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (QueueListBox.SelectedItem is not TrackRowItem row) return;
+        _manualQueue.Remove(row);
+        PlayTrack(row.Track);
+    }
+
+    private void UpNextListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (UpNextListBox.SelectedItem is not TrackRowItem row) return;
+        var found = _upNextEntries.FirstOrDefault(x => ReferenceEquals(x.Row, row));
+        if (found.Row == null) return;
+        _playOrderIndex = found.OrderIndex;
+        PlayTrack(found.Row.Track);
+    }
+
+    private void QueueScroll_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        QueueScroll.ScrollToVerticalOffset(QueueScroll.VerticalOffset - e.Delta * 0.5);
+        e.Handled = true;
+    }
+
+    private void BarCover_Click(object sender, MouseButtonEventArgs e) => ToggleNowPlayingOverlay();
+    private void BtnToggleNp_Click(object sender, RoutedEventArgs e) => ToggleNowPlayingOverlay();
+    private void BtnCloseNp_Click(object sender, RoutedEventArgs e) => NowPlayingOverlay.Visibility = Visibility.Collapsed;
+
+    private void ToggleNowPlayingOverlay()
+    {
+        NowPlayingOverlay.Visibility = NowPlayingOverlay.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private void BtnNpOsuLink_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentTrack != null && _currentTrack.SetId > 0)
+        {
+            try { Process.Start(new ProcessStartInfo($"https://osu.ppy.sh/s/{_currentTrack.SetId}") { UseShellExecute = true }); }
+            catch { }
+        }
+    }
+
+    // --- Search, Sort, Unicode, Rescan, Folder Picker, Last.fm ---
+    private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        bool hasText = !string.IsNullOrEmpty(TxtSearch.Text);
+        TxtSearchHint.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+        BtnClearSearch.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
+
+    private void BtnClearSearch_Click(object sender, RoutedEventArgs e) => TxtSearch.Clear();
+
+    private void CmbSort_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        if (CmbSort.SelectedItem is not ComboBoxItem item || item.Tag is not string mode) return;
+        _settingsSvc.Settings.SortMode = mode;
+        _settingsSvc.Save();
+        if (mode == "random") RegenerateRandomSeed();
+        RebuildFilteredList();
+    }
+
+    private void BtnUnicode_Click(object sender, RoutedEventArgs e)
+    {
+        _settingsSvc.Settings.UseUnicode = !_settingsSvc.Settings.UseUnicode;
+        _settingsSvc.Save();
+        UpdateToggleButtons();
+        UpdateNowPlayingUI();
+        RebuildFilteredList();
+        RefreshUpNextQueue();
+    }
+
+    private async void BtnRescan_Click(object sender, RoutedEventArgs e)
+    {
+        TxtLibStats.Text = "Обновляю...";
+        var snap = await Task.Run(() => _library.Reload());
+        ApplySnapshot(snap);
+        ShowToast($"Обновлено: {snap.TotalTracks:N0} треков");
+    }
+
+    private async void BtnPickFolder_Click(object sender, RoutedEventArgs e)
+    {
+        using var dlg = new System.Windows.Forms.FolderBrowserDialog
+        {
+            Description = "Выберите папку с установленной osu! (или папку Songs)",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = false
+        };
+        if (Directory.Exists(_library.OsuDir)) dlg.InitialDirectory = _library.OsuDir;
+
+        if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
+            return;
+
+        _settingsSvc.Settings.OsuDir = dlg.SelectedPath;
+        _settingsSvc.Save();
+        TxtLibStats.Text = "Сканирую...";
+        var snap = await Task.Run(() => _library.Reload(dlg.SelectedPath));
+        ApplySnapshot(snap);
+        ShowToast($"Загружено {snap.TotalTracks:N0} треков из {snap.OsuDir}");
+    }
+
+    private void BtnLastFm_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new LastFmWindow(_lastFm) { Owner = this };
+        win.ShowDialog();
+        UpdateLastFmBadge();
+    }
+
+    private void UpdateLastFmBadge()
+    {
+        var st = _lastFm.GetStatus();
+        if (st.Connected)
+        {
+            TxtLfmName.Text = st.Username;
+            string sub = st.Enabled ? "Скробблинг вкл" : "Пауза";
+            if (st.PendingCount > 0) sub += $" · очередь: {st.PendingCount}";
+            TxtLfmSub.Text = sub;
+            LfmDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(59, 224, 130));
+        }
+        else
+        {
+            TxtLfmName.Text = "Last.fm";
+            TxtLfmSub.Text = "Нажмите, чтобы войти";
+            LfmDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(92, 100, 125));
+        }
+    }
+
+    // --- Keyboard Shortcuts ---
+    private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            TxtSearch.Focus();
+            TxtSearch.SelectAll();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.B && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            BtnToggleSidebar_Click(this, new RoutedEventArgs());
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape)
+        {
+            if (NowPlayingOverlay.Visibility == Visibility.Visible)
+            {
+                NowPlayingOverlay.Visibility = Visibility.Collapsed;
+                e.Handled = true;
+                return;
+            }
+            if (SpeedPopup.IsOpen) { SpeedPopup.IsOpen = false; e.Handled = true; return; }
+        }
+
+        if (Keyboard.FocusedElement is System.Windows.Controls.TextBox or System.Windows.Controls.PasswordBox)
+            return;
+
+        if (e.Key == Key.Space) { TogglePlayPause(); e.Handled = true; }
+        else if (e.Key == Key.Right && (Keyboard.Modifiers & ModifierKeys.Control) != 0) { PlayNext(false); e.Handled = true; }
+        else if (e.Key == Key.Left && (Keyboard.Modifiers & ModifierKeys.Control) != 0) { PlayPrev(); e.Handled = true; }
+        else if (e.Key == Key.Right && _audio.HasTrack) { _audio.Seek(_audio.CurrentTime + TimeSpan.FromSeconds(5)); e.Handled = true; }
+        else if (e.Key == Key.Left && _audio.HasTrack) { _audio.Seek(_audio.CurrentTime - TimeSpan.FromSeconds(5)); e.Handled = true; }
+        else if (e.Key == Key.Up) { VolumeSlider.Value = Math.Min(1.0, VolumeSlider.Value + 0.05); e.Handled = true; }
+        else if (e.Key == Key.Down) { VolumeSlider.Value = Math.Max(0.0, VolumeSlider.Value - 0.05); e.Handled = true; }
+        else if (e.Key == Key.M) { BtnMute_Click(this, new RoutedEventArgs()); e.Handled = true; }
+        else if (e.Key == Key.S) { BtnShuffle_Click(this, new RoutedEventArgs()); e.Handled = true; }
+        else if (e.Key == Key.R) { BtnRepeat_Click(this, new RoutedEventArgs()); e.Handled = true; }
+    }
+
+    private void ShowToast(string msg)
+    {
+        TxtToast.Text = msg;
+        ToastBorder.Visibility = Visibility.Visible;
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private string? PromptText(string title, string label)
+    {
+        var w = new Window
+        {
+            Title = title,
+            Width = 360,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Owner = this,
+            Background = (System.Windows.Media.Brush)FindResource("SurfaceBrush"),
+            Foreground = (System.Windows.Media.Brush)FindResource("TextBrush")
+        };
+        App.EnableDarkTitleBar(w);
+
+        var sp = new StackPanel { Margin = new Thickness(18) };
+        sp.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap, Foreground = (System.Windows.Media.Brush)FindResource("MutedBrush") });
+        var tb = new System.Windows.Controls.TextBox { Style = (Style)FindResource("DarkTextBox"), Height = 34, Margin = new Thickness(0, 0, 0, 12) };
+        sp.Children.Add(tb);
+        var btn = new System.Windows.Controls.Button { Content = "Готово", Style = (Style)FindResource("PrimaryBtn") };
+        string? res = null;
+        btn.Click += (_, _) => { res = tb.Text.Trim(); w.DialogResult = true; };
+        tb.KeyDown += (_, ke) => { if (ke.Key == Key.Enter) { res = tb.Text.Trim(); w.DialogResult = true; } };
+        sp.Children.Add(btn);
+        w.Content = sp;
+        w.Loaded += (_, _) => tb.Focus();
+        return w.ShowDialog() == true ? res : null;
+    }
+
+    private static System.Drawing.Icon CreateTrayIcon()
+    {
+        using var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(System.Drawing.Color.Transparent);
+            using var pink = new SolidBrush(System.Drawing.Color.FromArgb(255, 102, 170));
+            using var white = new System.Drawing.Pen(System.Drawing.Color.White, 2.5f);
+            g.FillEllipse(pink, 2, 2, 28, 28);
+            g.DrawEllipse(white, 3, 3, 26, 26);
+            PointF[] tri = { new(13, 10), new(13, 22), new(23, 16) };
+            g.FillPolygon(System.Drawing.Brushes.White, tri);
+        }
+        return System.Drawing.Icon.FromHandle(bmp.GetHicon());
+    }
+}

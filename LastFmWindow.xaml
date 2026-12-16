@@ -1,0 +1,110 @@
+<Window x:Class="OsuMusicPlayer.LastFmWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Last.fm — NoCircles"
+        Width="440" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        Background="{StaticResource SurfaceBrush}"
+        Foreground="{StaticResource TextBrush}">
+    <StackPanel Margin="20">
+        <!-- Header -->
+        <DockPanel Margin="0,0,0,14">
+            <Border Width="34" Height="34" CornerRadius="8" Background="#D51007" DockPanel.Dock="Left" Margin="0,0,12,0">
+                <TextBlock Text="fm" Foreground="White" FontWeight="ExtraBold" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="Интеграция Last.fm" FontSize="17" FontWeight="Bold"/>
+                <TextBlock x:Name="TxtSubtitle" Text="Скробблинг и синхронизация лайков" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Error Banner -->
+        <Border x:Name="ErrorBanner" Visibility="Collapsed" Background="#22FF5566" BorderBrush="#66FF5566" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,12">
+            <TextBlock x:Name="TxtError" Foreground="#FF7B8E" TextWrapping="Wrap" FontSize="12.5"/>
+        </Border>
+
+        <!-- CONNECTED VIEW -->
+        <StackPanel x:Name="ConnectedPanel" Visibility="Collapsed">
+            <DockPanel Margin="0,0,0,12">
+                <TextBlock VerticalAlignment="Center" FontSize="13.5">
+                    <Run Text="Аккаунт: " Foreground="{StaticResource MutedBrush}"/>
+                    <Run x:Name="RunUser" FontWeight="Bold" Foreground="White"/>
+                </TextBlock>
+                <Button x:Name="BtnOpenProfile" Content="Открыть профиль ↗" Style="{StaticResource PillBtn}" DockPanel.Dock="Right" HorizontalAlignment="Right" Click="BtnOpenProfile_Click"/>
+            </DockPanel>
+
+            <UniformGrid Columns="3" Margin="0,0,0,14">
+                <Border Background="#0FFFFFFF" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="10" Padding="8,10" Margin="0,0,6,0">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock x:Name="TxtTotalPlays" Text="—" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center"/>
+                        <TextBlock Text="Всего" FontSize="11" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="#0FFFFFFF" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="10" Padding="8,10" Margin="3,0">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock x:Name="TxtSessionPlays" Text="0" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center"/>
+                        <TextBlock Text="За сессию" FontSize="11" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="#0FFFFFFF" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="10" Padding="8,10" Margin="6,0,0,0">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock x:Name="TxtPending" Text="0" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center"/>
+                        <TextBlock Text="В очереди" FontSize="11" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <CheckBox x:Name="ChkEnabled" Content="Включить скробблинг и «Сейчас играет»" Foreground="{StaticResource TextBrush}" Margin="0,4" Checked="OptionChanged" Unchecked="OptionChanged"/>
+            <CheckBox x:Name="ChkSyncLikes" Content="Синхронизировать лайки ♥ с Last.fm" Foreground="{StaticResource TextBrush}" Margin="0,4" Checked="OptionChanged" Unchecked="OptionChanged"/>
+            <CheckBox x:Name="ChkCleanTitles" Content="Убирать (TV Size) / (Cut Ver.) в скробблах" Foreground="{StaticResource TextBrush}" Margin="0,4,0,14" Checked="OptionChanged" Unchecked="OptionChanged"/>
+
+            <Button x:Name="BtnFlush" Content="Отправить оффлайн-очередь" Style="{StaticResource PrimaryBtn}" Visibility="Collapsed" Margin="0,0,0,10" Click="BtnFlush_Click"/>
+            <Button x:Name="BtnLogout" Content="Выйти из Last.fm" Height="34" Background="#20FF5A73" Foreground="#FF768C" BorderBrush="#66FF5A73" BorderThickness="1" Cursor="Hand" Click="BtnLogout_Click">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </StackPanel>
+
+        <!-- LOGIN VIEW -->
+        <StackPanel x:Name="LoginPanel" Visibility="Collapsed">
+            <TextBlock TextWrapping="Wrap" FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,10">
+                1. Создайте бесплатный ключ на сайте Last.fm (поле Application name — любое, например NoCircles).<LineBreak/>
+                2. Вставьте API Key и Shared Secret — они сохранятся в data\lastfm.json навсегда.
+            </TextBlock>
+            <Button Content="Открыть last.fm/api/account/create ↗" Style="{StaticResource PillBtn}" HorizontalAlignment="Left" Margin="0,0,0,12" Click="BtnCreateKey_Click"/>
+
+            <TextBlock Text="API Key" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+            <TextBox x:Name="TxtApiKey" Style="{StaticResource DarkTextBox}" Height="34" Margin="0,0,0,10"/>
+
+            <TextBlock x:Name="LblSecret" Text="Shared Secret" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+            <PasswordBox x:Name="TxtApiSecret" Style="{StaticResource DarkPasswordBox}" Height="34" Margin="0,0,0,14"/>
+
+            <!-- Mode Tabs -->
+            <UniformGrid Columns="2" Margin="0,0,0,12">
+                <Button x:Name="TabBrowser" Content="Через браузер" Style="{StaticResource PillBtn}" Margin="0,0,4,0" Click="TabBrowser_Click"/>
+                <Button x:Name="TabPassword" Content="Логин и пароль" Style="{StaticResource PillBtn}" Margin="4,0,0,0" Click="TabPassword_Click"/>
+            </UniformGrid>
+
+            <!-- Browser OAuth panel -->
+            <StackPanel x:Name="BrowserAuthPanel">
+                <Button x:Name="BtnWebAuth" Content="Войти через браузер (Last.fm) ↗" Style="{StaticResource PrimaryBtn}" Click="BtnWebAuth_Click"/>
+                <TextBlock x:Name="TxtWebWait" Visibility="Collapsed" Text="Ожидаю подтверждения на сайте Last.fm..." Foreground="{StaticResource AccentBrush}" FontSize="12.5" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+            </StackPanel>
+
+            <!-- Password login panel -->
+            <StackPanel x:Name="PasswordAuthPanel" Visibility="Collapsed">
+                <TextBlock Text="Логин Last.fm" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+                <TextBox x:Name="TxtUsername" Style="{StaticResource DarkTextBox}" Height="34" Margin="0,0,0,10"/>
+                <TextBlock Text="Пароль Last.fm (не сохраняется)" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+                <PasswordBox x:Name="TxtPassword" Style="{StaticResource DarkPasswordBox}" Height="34" Margin="0,0,0,12" KeyDown="TxtPassword_KeyDown"/>
+                <Button x:Name="BtnPassLogin" Content="Войти в Last.fm" Style="{StaticResource PrimaryBtn}" Click="BtnPassLogin_Click"/>
+            </StackPanel>
+        </StackPanel>
+    </StackPanel>
+</Window>

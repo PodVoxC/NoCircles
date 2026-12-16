@@ -1,0 +1,18 @@
+# Build outputs & portable dist
+bin/
+obj/
+dist/
+release-out/
+*.zip
+
+# Personal user data (favorites, playlists, settings, Last.fm keys & session!)
+data/
+*.log
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
