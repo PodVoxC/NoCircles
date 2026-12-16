@@ -36,7 +36,6 @@ public partial class MainWindow : Window
     private readonly AppSettingsService _settingsSvc;
     private readonly OsuLibraryService _library;
     private readonly UserDataService _userData;
-    private readonly LastFmService _lastFm;
     private readonly AudioPlayerService _audio;
     private readonly UpdateService _updater;
     private UpdateInfo? _pendingUpdate;
@@ -75,14 +74,6 @@ public partial class MainWindow : Window
     private bool _suppressSpeedSlider;
     private bool _queueVisible;
 
-    // Last.fm scrobble tracking
-    private int _scrobbleTrackId;
-    private long _scrobbleStartUnix;
-    private double _scrobblePlayedSec;
-    private double _scrobbleLastPos;
-    private bool _scrobbleNowPlayingSent;
-    private bool _scrobbleSent;
-
     public MainWindow()
     {
         InitializeComponent();
@@ -95,7 +86,6 @@ public partial class MainWindow : Window
         string osuDir = AppSettingsService.DetectOsuDir(appDir, _settingsSvc.Settings.OsuDir);
         _library = new OsuLibraryService(osuDir, loadImmediately: false);
         _userData = new UserDataService(_dataDir);
-        _lastFm = new LastFmService(_dataDir);
         _audio = new AudioPlayerService();
         _updater = new UpdateService();
 
@@ -177,7 +167,6 @@ public partial class MainWindow : Window
         ApplySidebarVisibility();
         UpdateVolumeUI();
         UpdateSpeedUI();
-        UpdateLastFmBadge();
 
         // Show window IMMEDIATELY, then scan library asynchronously on a background thread!
         TxtLibStats.Text = "Сканирую библиотеку...";
@@ -201,13 +190,6 @@ public partial class MainWindow : Window
                     BtnEmptyPickFolder.Visibility = Visibility.Visible;
                 }
             });
-        });
-
-        _ = Task.Run(async () =>
-        {
-            await _lastFm.RefreshProfileInfoAsync();
-            await _lastFm.FlushPendingScrobblesAsync();
-            Dispatcher.Invoke(UpdateLastFmBadge);
         });
 
         _ = CheckForUpdatesAsync(silent: true);
@@ -242,7 +224,7 @@ public partial class MainWindow : Window
         string sizeMb = _pendingUpdate.SizeBytes > 0 ? $" (~{_pendingUpdate.SizeBytes / 1048576.0:0.0} МБ)" : "";
 
         var answer = System.Windows.MessageBox.Show(
-            $"Обновить NoCircles с {_updater.CurrentVersionString} до {_pendingUpdate.TagName}{sizeMb}?\n\nПриложение автоматически скачает новую версию и перезапустится. Все настройки, плейлисты и Last.fm сохранятся.{notes}",
+            $"Обновить NoCircles с {_updater.CurrentVersionString} до {_pendingUpdate.TagName}{sizeMb}?\n\nПриложение автоматически скачает новую версию и перезапустится. Все настройки и плейлисты сохранятся.{notes}",
             "Обновление NoCircles",
             MessageBoxButton.YesNo,
             MessageBoxImage.Information);
@@ -680,7 +662,6 @@ public partial class MainWindow : Window
         }
 
         _currentTrack = track;
-        ResetScrobbleState(track);
 
         if (!_audio.LoadAndPlay(track.FullAudioPath))
             return;
@@ -691,16 +672,6 @@ public partial class MainWindow : Window
 
         _userData.RecordRecent(track.Key);
         RebuildSidebar();
-    }
-
-    private void ResetScrobbleState(TrackDto track)
-    {
-        _scrobbleTrackId = track.Id;
-        _scrobbleStartUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        _scrobblePlayedSec = 0;
-        _scrobbleLastPos = 0;
-        _scrobbleNowPlayingSent = false;
-        _scrobbleSent = false;
     }
 
     private void UpdatePlayingRowHighlights()
@@ -806,50 +777,6 @@ public partial class MainWindow : Window
             TxtTimeTotal.Text = TrackRowItem.FormatTime(durSec);
             if (durSec > 0)
                 SeekSlider.Value = Math.Clamp((cur.TotalSeconds / durSec) * 1000.0, 0, 1000);
-        }
-
-        // Last.fm Now Playing & Scrobble tracker
-        if (_currentTrack != null && _scrobbleTrackId == _currentTrack.Id && _audio.IsPlaying)
-        {
-            double pos = cur.TotalSeconds;
-            double dt = pos - _scrobbleLastPos;
-            if (dt > 0 && dt < 2.5)
-                _scrobblePlayedSec += dt / Math.Max(0.5, _audio.Speed);
-            _scrobbleLastPos = pos;
-
-            var lfmSt = _lastFm.GetStatus();
-            if (lfmSt.Connected && lfmSt.Enabled)
-            {
-                if (!_scrobbleNowPlayingSent && _scrobblePlayedSec >= 2.0)
-                {
-                    _scrobbleNowPlayingSent = true;
-                    var tr = _currentTrack;
-                    _ = _lastFm.UpdateNowPlayingAsync(tr.Artist, tr.Title, (int)Math.Round(durSec));
-                }
-
-                double threshold = Math.Min(durSec * 0.5, 240.0);
-                if (!_scrobbleSent && durSec > 30.0 && _scrobblePlayedSec >= threshold)
-                {
-                    _scrobbleSent = true;
-                    var tr = _currentTrack;
-                    long ts = _scrobbleStartUnix;
-                    int dSec = (int)Math.Round(durSec);
-                    _ = Task.Run(async () =>
-                    {
-                        var res = await _lastFm.ScrobbleAsync(tr.Artist, tr.Title, ts, dSec);
-                        Dispatcher.Invoke(() =>
-                        {
-                            UpdateLastFmBadge();
-                            if (res.Ok) ShowToast($"Last.fm: заскробблено «{DisplayTitle(tr, _settingsSvc.Settings.UseUnicode)}»");
-                            else if (res.Queued) ShowToast("Last.fm оффлайн: скроббл сохранён в очередь");
-                        });
-                    });
-                }
-            }
-        }
-        else if (_currentTrack != null && _scrobbleTrackId == _currentTrack.Id)
-        {
-            _scrobbleLastPos = cur.TotalSeconds;
         }
     }
 
@@ -1107,7 +1034,6 @@ public partial class MainWindow : Window
         {
             double targetSec = (SeekSlider.Value / 1000.0) * _audio.TotalTime.TotalSeconds;
             _audio.Seek(TimeSpan.FromSeconds(targetSec));
-            _scrobbleLastPos = targetSec;
         }
         _isSeeking = false;
         e.Handled = true;
@@ -1211,7 +1137,6 @@ public partial class MainWindow : Window
         if (_viewType == "favorites") RebuildFilteredList();
         RebuildSidebar();
 
-        _ = _lastFm.SetLoveAsync(track.Artist, track.Title, added);
         ShowToast(added ? "Добавлено в избранное" : "Убрано из избранного");
     }
 
@@ -1476,32 +1401,6 @@ public partial class MainWindow : Window
         var snap = await Task.Run(() => _library.Reload(dlg.SelectedPath));
         ApplySnapshot(snap);
         ShowToast($"Загружено {snap.TotalTracks:N0} треков из {snap.OsuDir}");
-    }
-
-    private void BtnLastFm_Click(object sender, RoutedEventArgs e)
-    {
-        var win = new LastFmWindow(_lastFm) { Owner = this };
-        win.ShowDialog();
-        UpdateLastFmBadge();
-    }
-
-    private void UpdateLastFmBadge()
-    {
-        var st = _lastFm.GetStatus();
-        if (st.Connected)
-        {
-            TxtLfmName.Text = st.Username;
-            string sub = st.Enabled ? "Скробблинг вкл" : "Пауза";
-            if (st.PendingCount > 0) sub += $" · очередь: {st.PendingCount}";
-            TxtLfmSub.Text = sub;
-            LfmDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(59, 224, 130));
-        }
-        else
-        {
-            TxtLfmName.Text = "Last.fm";
-            TxtLfmSub.Text = "Нажмите, чтобы войти";
-            LfmDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(92, 100, 125));
-        }
     }
 
     // --- Keyboard Shortcuts ---

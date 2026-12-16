@@ -99,35 +99,6 @@
 
                     <Border DockPanel.Dock="Top" Height="1" Background="{StaticResource BorderBrushDark}" Margin="0,0,0,10"/>
 
-                    <!-- Last.fm Footer -->
-                    <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="0,10,0,0" Margin="0,8,0,0">
-                        <Button x:Name="BtnLastFm" Cursor="Hand" Click="BtnLastFm_Click" Background="#0EFFFFFF" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" Padding="8,7">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter/>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="bd" Property="BorderBrush" Value="#D51007"/>
-                                            <Setter TargetName="bd" Property="Background" Value="#24D51007"/>
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Button.Template>
-                            <DockPanel LastChildFill="True">
-                                <Border Width="28" Height="28" CornerRadius="7" Background="#D51007" DockPanel.Dock="Left" Margin="0,0,10,0">
-                                    <TextBlock Text="fm" Foreground="White" FontWeight="ExtraBold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                </Border>
-                                <Ellipse x:Name="LfmDot" Width="8" Height="8" Fill="#5C647D" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="6,0,2,0"/>
-                                <StackPanel VerticalAlignment="Center">
-                                    <TextBlock x:Name="TxtLfmName" Text="Last.fm" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock x:Name="TxtLfmSub" Text="Нажмите, чтобы войти" FontSize="11" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </Button>
-                    </Border>
-
                     <!-- Scrollable Nav List -->
                     <ScrollViewer x:Name="SidebarScroll" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
