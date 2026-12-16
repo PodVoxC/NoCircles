@@ -437,6 +437,11 @@
             </Setter>
         </Style>
 
+        <!-- Disable all hover tooltips app-wide -->
+        <Style TargetType="ToolTip">
+            <Setter Property="Visibility" Value="Collapsed"/>
+        </Style>
+
         <!-- Slim Dark ScrollBar -->
         <Style TargetType="ScrollBar">
             <Setter Property="Width" Value="8"/>

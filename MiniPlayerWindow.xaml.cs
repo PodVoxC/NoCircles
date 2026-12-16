@@ -21,19 +21,27 @@ public partial class MiniPlayerWindow : Window
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
 
+    private static readonly Geometry GeoVolHigh = Geometry.Parse("M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M16,8.5 C17.5,10 17.5,14 16,15.5 M18.8,6 C21.5,9 21.5,15 18.8,18");
+    private static readonly Geometry GeoVolLow = Geometry.Parse("M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M16,8.5 C17.5,10 17.5,14 16,15.5");
+    private static readonly Geometry GeoVolMute = Geometry.Parse("M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M16,9 L21,15 M21,9 L16,15");
+
     private readonly Action _onPlayPause;
     private readonly Action _onPrev;
     private readonly Action _onNext;
     private readonly Action _onLike;
     private readonly Action<double> _onSeekRatio;
     private readonly Action<double> _onVolumeDelta;
+    private readonly Action<double> _onVolumeSet;
+    private readonly Action _onMuteToggle;
     private readonly Action _onExpand;
     private readonly Action _onHideToTray;
     private readonly Action<double, double> _onPositionSaved;
     private readonly DispatcherTimer _volBadgeTimer;
     private readonly DispatcherTimer _idleFadeTimer;
+    private readonly DispatcherTimer _volHoverCloseTimer;
     private const double IdleOpacity = 0.28;
     private bool _autoFadeEnabled = true;
+    private bool _suppressVolSlider;
 
     public MiniPlayerWindow(
         Action onPlayPause,
@@ -42,6 +50,8 @@ public partial class MiniPlayerWindow : Window
         Action onLike,
         Action<double> onSeekRatio,
         Action<double> onVolumeDelta,
+        Action<double> onVolumeSet,
+        Action onMuteToggle,
         Action onExpand,
         Action onHideToTray,
         Action<double, double> onPositionSaved)
@@ -53,6 +63,8 @@ public partial class MiniPlayerWindow : Window
         _onLike = onLike;
         _onSeekRatio = onSeekRatio;
         _onVolumeDelta = onVolumeDelta;
+        _onVolumeSet = onVolumeSet;
+        _onMuteToggle = onMuteToggle;
         _onExpand = onExpand;
         _onHideToTray = onHideToTray;
         _onPositionSaved = onPositionSaved;
@@ -64,12 +76,22 @@ public partial class MiniPlayerWindow : Window
             TxtVolBadge.Visibility = Visibility.Collapsed;
         };
 
+        _volHoverCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+        _volHoverCloseTimer.Tick += (_, _) =>
+        {
+            _volHoverCloseTimer.Stop();
+            if (!BtnMiniVolume.IsMouseOver && !VolumePopupBorder.IsMouseOver && Mouse.Captured != MiniVolumeSlider)
+            {
+                VolumePopup.IsOpen = false;
+            }
+        };
+
         // Smooth auto-fade to translucent after 4 seconds without hover
         _idleFadeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         _idleFadeTimer.Tick += (_, _) =>
         {
             _idleFadeTimer.Stop();
-            if (_autoFadeEnabled && !IsMouseOver) AnimateOpacity(IdleOpacity, 600);
+            if (_autoFadeEnabled && !IsMouseOver && !VolumePopup.IsOpen) AnimateOpacity(IdleOpacity, 600);
         };
 
         MouseEnter += (_, _) =>
@@ -95,6 +117,8 @@ public partial class MiniPlayerWindow : Window
             else
             {
                 _idleFadeTimer.Stop();
+                _volHoverCloseTimer.Stop();
+                VolumePopup.IsOpen = false;
             }
         };
 
@@ -189,12 +213,110 @@ public partial class MiniPlayerWindow : Window
         }
     }
 
+    public void UpdateVolume(float volume, bool muted)
+    {
+        _suppressVolSlider = true;
+        MiniVolumeSlider.Value = Math.Clamp(volume, 0f, 1f);
+        _suppressVolSlider = false;
+
+        bool isMuted = muted || volume <= 0.001f;
+        var geo = isMuted ? GeoVolMute : volume < 0.45f ? GeoVolLow : GeoVolHigh;
+        PathMiniVol.Data = geo;
+
+        var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+        var mutedBrush = (System.Windows.Media.Brush)FindResource("MutedBrush");
+        BtnMiniVolume.Foreground = isMuted ? accent : mutedBrush;
+        TxtPopupVolPct.Text = isMuted ? "0%" : $"{(int)Math.Round(volume * 100)}%";
+    }
+
     public void ShowVolumeBadge(float volume)
     {
         TxtVolBadge.Text = $"{(int)Math.Round(volume * 100)}%";
         TxtVolBadge.Visibility = Visibility.Visible;
         _volBadgeTimer.Stop();
         _volBadgeTimer.Start();
+    }
+
+    private void BtnMiniVolume_Click(object sender, RoutedEventArgs e)
+    {
+        _onMuteToggle();
+    }
+
+    private void BtnMiniVolume_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _volHoverCloseTimer.Stop();
+        _idleFadeTimer.Stop();
+        AnimateOpacity(1.0, 120);
+        VolumePopup.IsOpen = true;
+    }
+
+    private void VolPopup_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _volHoverCloseTimer.Stop();
+        _idleFadeTimer.Stop();
+        AnimateOpacity(1.0, 120);
+    }
+
+    private void VolHover_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (Mouse.Captured == MiniVolumeSlider) return;
+        _volHoverCloseTimer.Stop();
+        _volHoverCloseTimer.Start();
+    }
+
+    private void VolumePopup_Closed(object? sender, EventArgs e)
+    {
+        if (_autoFadeEnabled && IsVisible && !IsMouseOver)
+        {
+            _idleFadeTimer.Stop();
+            _idleFadeTimer.Start();
+        }
+    }
+
+    private static void SetSliderFromMouse(System.Windows.Controls.Slider slider, System.Windows.Input.MouseEventArgs e)
+    {
+        double trackWidth = slider.ActualWidth - 13.0;
+        if (trackWidth <= 1.0) return;
+        double ratio = Math.Clamp((e.GetPosition(slider).X - 6.5) / trackWidth, 0.0, 1.0);
+        slider.Value = Math.Clamp(slider.Minimum + ratio * (slider.Maximum - slider.Minimum), slider.Minimum, slider.Maximum);
+    }
+
+    private void MiniVolSlider_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _volHoverCloseTimer.Stop();
+        SetSliderFromMouse(MiniVolumeSlider, e);
+        Mouse.Capture(MiniVolumeSlider);
+        e.Handled = true;
+    }
+
+    private void MiniVolSlider_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (Mouse.Captured == MiniVolumeSlider && e.LeftButton == MouseButtonState.Pressed)
+        {
+            SetSliderFromMouse(MiniVolumeSlider, e);
+            e.Handled = true;
+        }
+    }
+
+    private void MiniVolSlider_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (Mouse.Captured == MiniVolumeSlider)
+        {
+            SetSliderFromMouse(MiniVolumeSlider, e);
+            Mouse.Capture(null);
+            if (!BtnMiniVolume.IsMouseOver && !VolumePopupBorder.IsMouseOver)
+            {
+                _volHoverCloseTimer.Stop();
+                _volHoverCloseTimer.Start();
+            }
+            e.Handled = true;
+        }
+    }
+
+    private void MiniVolSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressVolSlider || _onVolumeSet == null) return;
+        _onVolumeSet(MiniVolumeSlider.Value);
     }
 
     private void CardBorder_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

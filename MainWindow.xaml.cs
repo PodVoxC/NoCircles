@@ -334,6 +334,11 @@ public partial class MainWindow : Window
                     VolumeSlider.Value = Math.Clamp(VolumeSlider.Value + delta, 0.0, 1.0);
                     _miniPlayer?.ShowVolumeBadge(_audio.Volume);
                 },
+                onVolumeSet: val =>
+                {
+                    VolumeSlider.Value = Math.Clamp(val, 0.0, 1.0);
+                },
+                onMuteToggle: () => BtnMute_Click(this, new RoutedEventArgs()),
                 onExpand: RestoreFromTray,
                 onHideToTray: () => _miniPlayer?.Hide(),
                 onPositionSaved: (l, t) =>
@@ -360,6 +365,7 @@ public partial class MainWindow : Window
         string artist = _currentTrack != null ? DisplayArtist(_currentTrack, uni) : "NoCircles";
         bool liked = _currentTrack != null && _favSet.Contains(_currentTrack.Key);
         _miniPlayer.UpdateTrack(title, artist, BarCoverImage.Source, liked, _audio.IsPlaying);
+        _miniPlayer.UpdateVolume(_audio.Volume, _audio.Muted);
         if (_audio.HasTrack)
             _miniPlayer.UpdateProgress(_audio.CurrentTime.TotalSeconds, _audio.TotalTime.TotalSeconds);
     }
@@ -1206,6 +1212,7 @@ public partial class MainWindow : Window
         BtnMute.Foreground = muted
             ? (System.Windows.Media.Brush)FindResource("AccentBrush")
             : (System.Windows.Media.Brush)FindResource("MutedBrush");
+        _miniPlayer?.UpdateVolume(_audio.Volume, _audio.Muted);
     }
 
     // --- Speed / Nightcore ---

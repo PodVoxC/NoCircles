@@ -4,6 +4,7 @@
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="NoCircles"
         Icon="pack://application:,,,/Assets/logo.png"
+        ToolTipService.IsEnabled="False"
         Width="1220" Height="780"
         MinWidth="760" MinHeight="520"
         WindowStartupLocation="CenterScreen"
