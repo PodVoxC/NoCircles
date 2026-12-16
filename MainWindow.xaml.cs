@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     private readonly string _dataDir;
     private readonly AppSettingsService _settingsSvc;
     private readonly OsuLibraryService _library;
+    private readonly CoverThumbnailCache _thumbCache;
     private readonly UserDataService _userData;
     private readonly AudioPlayerService _audio;
     private readonly UpdateService _updater;
@@ -85,6 +86,7 @@ public partial class MainWindow : Window
         _settingsSvc = new AppSettingsService(_dataDir);
         string osuDir = AppSettingsService.DetectOsuDir(appDir, _settingsSvc.Settings.OsuDir);
         _library = new OsuLibraryService(osuDir, loadImmediately: false);
+        _thumbCache = new CoverThumbnailCache(_library);
         _userData = new UserDataService(_dataDir);
         _audio = new AudioPlayerService();
         _updater = new UpdateService();
@@ -534,10 +536,11 @@ public partial class MainWindow : Window
 
         _displayedRows = new List<TrackRowItem>(_filteredTracks.Count);
         int curId = _currentTrack?.Id ?? -1;
+        bool showCovers = _settingsSvc.Settings.ShowListCovers;
         for (int i = 0; i < _filteredTracks.Count; i++)
         {
             var t = _filteredTracks[i];
-            _displayedRows.Add(new TrackRowItem(t, i + 1, useUni, _favSet.Contains(t.Key), t.Id == curId));
+            _displayedRows.Add(new TrackRowItem(t, i + 1, useUni, _favSet.Contains(t.Key), t.Id == curId, showCovers, _thumbCache));
         }
 
         TrackListView.ItemsSource = _displayedRows;
@@ -1181,6 +1184,101 @@ public partial class MainWindow : Window
         if (_currentTrack != null) OpenTrackFolder(_currentTrack);
     }
 
+    private void BtnBarPlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentTrack == null) return;
+        string title = DisplayTitle(_currentTrack, _settingsSvc.Settings.UseUnicode);
+        OpenPlaylistPickerMenu(_currentTrack, title, sender as FrameworkElement);
+    }
+
+    private void TrackListView_PreviewMouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not System.Windows.Controls.ListViewItem)
+            dep = VisualTreeHelper.GetParent(dep);
+        if (dep is not System.Windows.Controls.ListViewItem lvi || lvi.DataContext is not TrackRowItem row)
+            return;
+
+        lvi.IsSelected = true;
+        var track = row.Track;
+        var menu = new System.Windows.Controls.ContextMenu();
+
+        var miPlay = new System.Windows.Controls.MenuItem { Header = "▶  Воспроизвести" };
+        miPlay.Click += (_, _) =>
+        {
+            _playContext = new List<TrackDto>(_filteredTracks);
+            RebuildPlayOrder(track);
+            PlayTrack(track);
+        };
+        menu.Items.Add(miPlay);
+
+        var miQueue = new System.Windows.Controls.MenuItem { Header = "+Q  Добавить в очередь" };
+        miQueue.Click += (_, _) =>
+        {
+            _manualQueue.Add(row);
+            RefreshUpNextQueue();
+            ShowToast($"В очереди: {row.DisplayTitle}");
+        };
+        menu.Items.Add(miQueue);
+
+        bool liked = _favSet.Contains(track.Key);
+        var miLike = new System.Windows.Controls.MenuItem { Header = liked ? "♥  Убрать из избранного" : "♡  В избранное" };
+        miLike.Click += (_, _) => ToggleFavorite(track);
+        menu.Items.Add(miLike);
+
+        menu.Items.Add(new Separator());
+
+        var playlists = _userData.GetState().Playlists;
+        if (playlists.Count > 0)
+        {
+            foreach (var pl in playlists)
+            {
+                bool inPl = pl.TrackKeys.Any(k => k.Equals(track.Key, StringComparison.OrdinalIgnoreCase));
+                var plRef = pl;
+                var miPl = new System.Windows.Controls.MenuItem
+                {
+                    Header = inPl ? $"✓  В плейлисте «{pl.Name}» (убрать)" : $"+  В плейлист «{pl.Name}»"
+                };
+                miPl.Click += (_, _) =>
+                {
+                    if (inPl)
+                    {
+                        _userData.RemoveFromPlaylist(plRef.Id, track.Key);
+                        if (_viewType == "playlist" && _viewId == plRef.Id) RebuildFilteredList();
+                        ShowToast($"Убрано из «{plRef.Name}»");
+                    }
+                    else
+                    {
+                        _userData.AddToPlaylist(plRef.Id, track.Key);
+                        ShowToast($"Добавлено в «{plRef.Name}»");
+                    }
+                    RebuildSidebar();
+                };
+                menu.Items.Add(miPl);
+            }
+        }
+
+        var miNewPl = new System.Windows.Controls.MenuItem { Header = "+  Создать новый плейлист..." };
+        miNewPl.Click += (_, _) =>
+        {
+            string? name = PromptText("Новый плейлист", "Название плейлиста:");
+            if (string.IsNullOrWhiteSpace(name)) return;
+            var created = _userData.CreatePlaylist(name);
+            _userData.AddToPlaylist(created.Id, track.Key);
+            RebuildSidebar();
+            ShowToast($"Добавлено в «{created.Name}»");
+        };
+        menu.Items.Add(miNewPl);
+
+        menu.Items.Add(new Separator());
+        var miFolder = new System.Windows.Controls.MenuItem { Header = "Открыть папку трека" };
+        miFolder.Click += (_, _) => OpenTrackFolder(track);
+        menu.Items.Add(miFolder);
+
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
     private static void OpenTrackFolder(TrackDto track)
     {
         if (!File.Exists(track.FullAudioPath)) return;
@@ -1218,48 +1316,63 @@ public partial class MainWindow : Window
     private void RowPlaylist_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.Tag is not TrackRowItem row) return;
-        if (_viewType == "playlist")
-        {
-            _userData.RemoveFromPlaylist(_viewId, row.Track.Key);
-            RebuildSidebar();
-            RebuildFilteredList();
-            ShowToast("Убрано из плейлиста");
-            return;
-        }
+        OpenPlaylistPickerMenu(row.Track, row.DisplayTitle, fe);
+    }
 
+    private void OpenPlaylistPickerMenu(TrackDto track, string displayTitle, FrameworkElement? anchor)
+    {
         var playlists = _userData.GetState().Playlists;
         if (playlists.Count == 0)
         {
-            string? name = PromptText("Создать плейлист", $"Плейлистов пока нет. Создать новый и добавить «{row.DisplayTitle}»?");
+            string? name = PromptText("Создать плейлист", $"Плейлистов пока нет. Создать новый и добавить «{displayTitle}»?");
             if (string.IsNullOrWhiteSpace(name)) return;
             var created = _userData.CreatePlaylist(name);
-            _userData.AddToPlaylist(created.Id, row.Track.Key);
+            _userData.AddToPlaylist(created.Id, track.Key);
             RebuildSidebar();
             ShowToast($"Добавлено в «{created.Name}»");
             return;
         }
 
         var menu = new System.Windows.Controls.ContextMenu();
+        if (anchor != null)
+        {
+            menu.PlacementTarget = anchor;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        }
+
         foreach (var pl in playlists)
         {
-            var mi = new System.Windows.Controls.MenuItem { Header = $"{pl.Name} ({pl.TrackKeys.Count})" };
+            bool inPl = pl.TrackKeys.Any(k => k.Equals(track.Key, StringComparison.OrdinalIgnoreCase));
+            var mi = new System.Windows.Controls.MenuItem
+            {
+                Header = inPl ? $"✓  {pl.Name} ({pl.TrackKeys.Count}) — убрать" : $"+  {pl.Name} ({pl.TrackKeys.Count})"
+            };
             var plRef = pl;
             mi.Click += (_, _) =>
             {
-                _userData.AddToPlaylist(plRef.Id, row.Track.Key);
+                if (inPl)
+                {
+                    _userData.RemoveFromPlaylist(plRef.Id, track.Key);
+                    if (_viewType == "playlist" && _viewId == plRef.Id) RebuildFilteredList();
+                    ShowToast($"Убрано из «{plRef.Name}»");
+                }
+                else
+                {
+                    _userData.AddToPlaylist(plRef.Id, track.Key);
+                    ShowToast($"Добавлено в «{plRef.Name}»");
+                }
                 RebuildSidebar();
-                ShowToast($"Добавлено в «{plRef.Name}»");
             };
             menu.Items.Add(mi);
         }
         menu.Items.Add(new Separator());
-        var createMi = new System.Windows.Controls.MenuItem { Header = "+ Создать новый плейлист..." };
+        var createMi = new System.Windows.Controls.MenuItem { Header = "+  Создать новый плейлист..." };
         createMi.Click += (_, _) =>
         {
             string? name = PromptText("Новый плейлист", "Название плейлиста:");
             if (string.IsNullOrWhiteSpace(name)) return;
             var created = _userData.CreatePlaylist(name);
-            _userData.AddToPlaylist(created.Id, row.Track.Key);
+            _userData.AddToPlaylist(created.Id, track.Key);
             RebuildSidebar();
             ShowToast($"Добавлено в «{created.Name}»");
         };
@@ -1374,9 +1487,36 @@ public partial class MainWindow : Window
         RefreshUpNextQueue();
     }
 
+    private void BtnSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new SettingsWindow(
+            _settingsSvc,
+            _library.OsuDir,
+            _updater.CurrentVersionString,
+            onListCoversChanged: enabled =>
+            {
+                if (!enabled) _thumbCache.Clear();
+                RebuildFilteredList();
+            },
+            onUnicodeChanged: _ =>
+            {
+                UpdateToggleButtons();
+                UpdateNowPlayingUI();
+                RebuildFilteredList();
+                RefreshUpNextQueue();
+            },
+            onPickFolder: () => BtnPickFolder_Click(this, new RoutedEventArgs()),
+            onCheckUpdate: () => { _ = CheckForUpdatesAsync(silent: false); })
+        {
+            Owner = this
+        };
+        win.ShowDialog();
+    }
+
     private async void BtnRescan_Click(object sender, RoutedEventArgs e)
     {
         TxtLibStats.Text = "Обновляю...";
+        _thumbCache.Clear();
         var snap = await Task.Run(() => _library.Reload());
         ApplySnapshot(snap);
         ShowToast($"Обновлено: {snap.TotalTracks:N0} треков");

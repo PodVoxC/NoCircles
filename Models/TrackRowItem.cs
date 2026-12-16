@@ -1,10 +1,17 @@
 using System.ComponentModel;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using OsuMusicPlayer.Services;
 
 namespace OsuMusicPlayer.Models;
 
 public sealed class TrackRowItem : INotifyPropertyChanged
 {
+    private readonly CoverThumbnailCache? _thumbCache;
+    private bool _coverRequested;
+    private BitmapImage? _coverImage;
+
     public TrackDto Track { get; }
     public int RowNumber { get; }
     public string DisplayTitle { get; }
@@ -12,6 +19,35 @@ public sealed class TrackRowItem : INotifyPropertyChanged
     public string SourceLine { get; }
     public string BpmText { get; }
     public string DurationText { get; }
+    public Visibility CoverVisibility { get; }
+
+    public ImageSource? CoverImage
+    {
+        get
+        {
+            if (CoverVisibility != Visibility.Visible || _thumbCache == null) return null;
+            if (_coverImage != null) return _coverImage;
+            if (_thumbCache.TryGetCached(Track.Id, out var cached))
+            {
+                _coverImage = cached;
+                return _coverImage;
+            }
+            if (!_coverRequested)
+            {
+                _coverRequested = true;
+                _thumbCache.RequestLoad(Track.Id, bmp =>
+                {
+                    _coverImage = bmp;
+                    var disp = System.Windows.Application.Current?.Dispatcher;
+                    if (disp != null && !disp.HasShutdownStarted)
+                    {
+                        disp.BeginInvoke(() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CoverImage))));
+                    }
+                });
+            }
+            return null;
+        }
+    }
 
     private bool _isLiked;
     public bool IsLiked
@@ -45,7 +81,14 @@ public sealed class TrackRowItem : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public TrackRowItem(TrackDto track, int rowNumber, bool useUnicode, bool isLiked, bool isPlaying)
+    public TrackRowItem(
+        TrackDto track,
+        int rowNumber,
+        bool useUnicode,
+        bool isLiked,
+        bool isPlaying,
+        bool showCover = false,
+        CoverThumbnailCache? thumbCache = null)
     {
         Track = track;
         RowNumber = rowNumber;
@@ -56,6 +99,8 @@ public sealed class TrackRowItem : INotifyPropertyChanged
         DurationText = FormatTime(track.DurationMs / 1000.0);
         _isLiked = isLiked;
         _isPlaying = isPlaying;
+        CoverVisibility = showCover ? Visibility.Visible : Visibility.Collapsed;
+        _thumbCache = thumbCache;
     }
 
     public static string FormatTime(double seconds)

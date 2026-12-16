@@ -15,6 +15,7 @@ public sealed class AppSettings
     public bool UseUnicode { get; set; } = false;
     public string SortMode { get; set; } = "added";
     public bool SidebarVisible { get; set; } = true;
+    public bool ShowListCovers { get; set; } = true;
 }
 
 public sealed class AppSettingsService

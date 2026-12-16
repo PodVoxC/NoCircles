@@ -35,13 +35,21 @@
         <!-- CUSTOM FRAMELESS TITLEBAR -->
         <Border Grid.Row="0" Background="#D80A0C12" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1">
             <DockPanel LastChildFill="True">
-                <!-- Right: Update pill + Custom Window Controls (crisp vector paths) -->
+                <!-- Right: Update pill + Settings + Custom Window Controls (crisp vector paths) -->
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="BtnUpdate" Visibility="Collapsed" Style="{StaticResource PrimaryBtn}"
                             Height="24" FontSize="11.5" Padding="10,0" Margin="0,0,8,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True"
                             ToolTip="Скачать и установить обновление с GitHub"
                             Click="BtnUpdate_Click"/>
+                    <Button x:Name="BtnSettings" Style="{StaticResource IconBtn}"
+                            Width="32" Height="30" Margin="0,0,6,0"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                            ToolTip="Настройки"
+                            Click="BtnSettings_Click">
+                        <Path Data="M12,15 A3,3 0 1,0 12,9 A3,3 0 1,0 12,15 Z M19.4,15 A1.65,1.65 0 0,0 19.73,16.82 L19.79,16.88 A2,2 0 1,1 16.96,19.71 L16.9,19.65 A1.65,1.65 0 0,0 15.08,19.32 A1.65,1.65 0 0,0 14.08,20.83 V21 A2,2 0 1,1 10.08,21 V20.91 A1.65,1.65 0 0,0 9,19.4 A1.65,1.65 0 0,0 7.18,19.73 L7.12,19.79 A2,2 0 1,1 4.29,16.96 L4.35,16.9 A1.65,1.65 0 0,0 4.68,15.08 A1.65,1.65 0 0,0 3.17,14.08 H3 A2,2 0 1,1 3,10.08 H3.09 A1.65,1.65 0 0,0 4.6,9 A1.65,1.65 0 0,0 4.27,7.18 L4.21,7.12 A2,2 0 1,1 7.04,4.29 L7.1,4.35 A1.65,1.65 0 0,0 8.92,4.68 H9 A1.65,1.65 0 0,0 10,3.17 V3 A2,2 0 1,1 14,3 V3.09 A1.65,1.65 0 0,0 15,4.6 A1.65,1.65 0 0,0 16.82,4.27 L16.88,4.21 A2,2 0 1,1 19.71,7.04 L19.65,7.1 A1.65,1.65 0 0,0 19.32,8.92 V9 A1.65,1.65 0 0,0 20.83,10 H21 A2,2 0 1,1 21,14 H20.91 A1.65,1.65 0 0,0 19.4,15 Z"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeLineJoin="Round" Width="16" Height="16" Stretch="Uniform"/>
+                    </Button>
                     <Button Style="{StaticResource CaptionBtn}" ToolTip="Свернуть" Click="BtnWinMinimize_Click">
                         <Path Data="M0,5 H10" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" Width="10" Height="10" SnapsToDevicePixels="True"/>
                     </Button>
@@ -285,6 +293,7 @@
                           VirtualizingPanel.VirtualizationMode="Recycling"
                           VirtualizingPanel.ScrollUnit="Pixel"
                           MouseDoubleClick="TrackListView_MouseDoubleClick"
+                          PreviewMouseRightButtonUp="TrackListView_PreviewMouseRightButtonUp"
                           KeyDown="TrackListView_KeyDown">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
@@ -340,21 +349,30 @@
                                     </TextBlock.Style>
                                 </TextBlock>
 
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
-                                    <TextBlock Text="{Binding DisplayTitle}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsPlaying}" Value="True">
-                                                        <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                    <TextBlock Text="{Binding DisplayArtist}" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                                </StackPanel>
+                                <DockPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <Border DockPanel.Dock="Left" Width="38" Height="38" CornerRadius="6" Background="#FF1C2133"
+                                            ClipToBounds="True" Margin="0,0,11,0" Visibility="{Binding CoverVisibility}">
+                                        <Grid>
+                                            <TextBlock Text="♫" FontSize="14" Foreground="#4A5370" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Image Source="{Binding CoverImage}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality"/>
+                                        </Grid>
+                                    </Border>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding DisplayTitle}" FontSize="13.5" FontWeight="Medium" TextTrimming="CharacterEllipsis">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                            <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock Text="{Binding DisplayArtist}" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DockPanel>
 
                                 <TextBlock Grid.Column="2" Text="{Binding SourceLine}" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
                                 <TextBlock Grid.Column="3" Text="{Binding BpmText}" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
@@ -373,7 +391,10 @@
                                         </Button.Style>
                                     </Button>
                                     <Button Content="+Q" Style="{StaticResource IconBtn}" Width="28" Height="28" FontSize="11" FontWeight="Bold" ToolTip="Добавить в очередь" Click="RowQueue_Click" Tag="{Binding}"/>
-                                    <Button Content="+" Style="{StaticResource IconBtn}" Width="28" Height="28" FontSize="15" ToolTip="В плейлист / Убрать из плейлиста" Click="RowPlaylist_Click" Tag="{Binding}"/>
+                                    <Button Style="{StaticResource IconBtn}" Width="28" Height="28" ToolTip="Добавить в плейлист" Click="RowPlaylist_Click" Tag="{Binding}">
+                                        <Path Data="M3,6 H15 M3,11 H15 M3,16 H10 M17,12 V20 M13,16 H21"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="14" Height="14" Stretch="Uniform"/>
+                                    </Button>
                                     <Button Style="{StaticResource IconBtn}" Width="28" Height="28" ToolTip="Открыть папку" Click="RowFolder_Click" Tag="{Binding}">
                                         <Path Data="M3,6 C3,4.9 3.9,4 5,4 H9.5 L11.5,6.5 H19 C20.1,6.5 21,7.4 21,8.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z"
                                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform"/>
@@ -534,6 +555,10 @@
                         <Button x:Name="BtnBarLike" Style="{StaticResource IconBtn}" ToolTip="В избранное" Click="BtnBarLike_Click">
                             <Path x:Name="PathBarLike" Data="M12,21.35 L10.55,20.03 C5.4,15.36 2,12.28 2,8.5 C2,5.42 4.42,3 7.5,3 C9.24,3 10.91,3.81 12,5.09 C13.09,3.81 14.76,3 16.5,3 C19.58,3 22,5.42 22,8.5 C22,12.28 18.6,15.36 13.45,20.04 Z"
                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8" Fill="Transparent" Width="16" Height="15" Stretch="Uniform"/>
+                        </Button>
+                        <Button x:Name="BtnBarPlaylist" Style="{StaticResource IconBtn}" ToolTip="Добавить текущий трек в плейлист" Click="BtnBarPlaylist_Click">
+                            <Path Data="M3,6 H15 M3,11 H15 M3,16 H10 M17,12 V20 M13,16 H21"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="16" Height="15" Stretch="Uniform"/>
                         </Button>
                         <Button Style="{StaticResource IconBtn}" ToolTip="Открыть папку трека" Click="BtnBarFolder_Click">
                             <Path Data="M3,6 C3,4.9 3.9,4 5,4 H9.5 L11.5,6.5 H19 C20.1,6.5 21,7.4 21,8.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z"
