@@ -437,6 +437,19 @@
             </Setter>
         </Style>
 
+        <!-- Clickable Artist Link Style -->
+        <Style x:Key="ArtistLinkText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                    <Setter Property="TextDecorations" Value="Underline"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- Disable all hover tooltips app-wide -->
         <Style TargetType="ToolTip">
             <Setter Property="Visibility" Value="Collapsed"/>

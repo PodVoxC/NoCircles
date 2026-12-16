@@ -3,7 +3,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Runtime;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -113,11 +115,20 @@ public partial class MainWindow : Window
             RebuildFilteredList();
         };
 
-        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2400) };
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
         _toastTimer.Tick += (_, _) =>
         {
             _toastTimer.Stop();
-            ToastBorder.Visibility = Visibility.Collapsed;
+            var fadeOut = new System.Windows.Media.Animation.DoubleAnimation
+            {
+                To = 0,
+                Duration = TimeSpan.FromMilliseconds(220)
+            };
+            fadeOut.Completed += (_, _) =>
+            {
+                if (!_toastTimer.IsEnabled) ToastBorder.Visibility = Visibility.Collapsed;
+            };
+            ToastBorder.BeginAnimation(OpacityProperty, fadeOut);
         };
 
         QueueListBox.ItemsSource = _manualQueue;
@@ -437,6 +448,9 @@ public partial class MainWindow : Window
         RebuildSidebar();
         RebuildFilteredList();
         TryRestoreLastSessionTrack();
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+        GC.WaitForPendingFinalizers();
         GC.Collect(2, GCCollectionMode.Aggressive, true, true);
     }
 
@@ -450,7 +464,7 @@ public partial class MainWindow : Window
         if (!_trackByKey.TryGetValue(s.LastTrackKey, out var track)) return;
 
         var startPos = TimeSpan.FromSeconds(Math.Max(0, s.LastPositionSec));
-        if (!_audio.LoadPaused(track.FullAudioPath, startPos)) return;
+        if (!_audio.LoadPaused(_library.GetAudioPath(track), startPos)) return;
 
         _currentTrack = track;
         _playContext = new List<TrackDto>(_filteredTracks);
@@ -590,7 +604,7 @@ public partial class MainWindow : Window
         if (_viewType == "recent")
             return ud.Recent.Select(k => _trackByKey.TryGetValue(k, out var t) ? t : null).Where(t => t != null).Cast<TrackDto>().ToList();
         if (_viewType == "collection" && int.TryParse(_viewId, out int cid))
-            return _allTracks.Where(t => t.Collections.Contains(cid)).ToList();
+            return _allTracks.Where(t => t.Collections != null && Array.IndexOf(t.Collections, cid) >= 0).ToList();
         if (_viewType == "playlist")
         {
             var pl = ud.Playlists.FirstOrDefault(p => p.Id == _viewId);
@@ -609,20 +623,38 @@ public partial class MainWindow : Window
         {
             _filteredTracks = new List<TrackDto>(baseList);
         }
+        else if (q.StartsWith("artist:", StringComparison.OrdinalIgnoreCase))
+        {
+            string aq = q[7..].Trim();
+            if (string.IsNullOrEmpty(aq))
+            {
+                _filteredTracks = new List<TrackDto>(baseList);
+            }
+            else
+            {
+                _filteredTracks = baseList.Where(t =>
+                    t.Artist.Equals(aq, StringComparison.OrdinalIgnoreCase) ||
+                    t.ArtistUnicode.Equals(aq, StringComparison.OrdinalIgnoreCase) ||
+                    (aq.Length >= 3 && (t.Artist.Contains(aq, StringComparison.OrdinalIgnoreCase) ||
+                                        t.ArtistUnicode.Contains(aq, StringComparison.OrdinalIgnoreCase)))).ToList();
+            }
+        }
         else
         {
             var terms = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var termBytes = terms.Select(t => Encoding.UTF8.GetBytes(t)).ToArray();
             _filteredTracks = baseList.Where(t =>
             {
-                foreach (var term in terms)
+                for (int i = 0; i < terms.Length; i++)
                 {
+                    string term = terms[i];
                     if (!t.Title.Contains(term, StringComparison.OrdinalIgnoreCase) &&
                         !t.Artist.Contains(term, StringComparison.OrdinalIgnoreCase) &&
                         !t.TitleUnicode.Contains(term, StringComparison.OrdinalIgnoreCase) &&
                         !t.ArtistUnicode.Contains(term, StringComparison.OrdinalIgnoreCase) &&
                         !t.Source.Contains(term, StringComparison.OrdinalIgnoreCase) &&
                         !t.Creator.Contains(term, StringComparison.OrdinalIgnoreCase) &&
-                        !t.Tags.Contains(term, StringComparison.OrdinalIgnoreCase))
+                        !t.MatchesTag(termBytes[i]))
                         return false;
                 }
                 return true;
@@ -665,6 +697,11 @@ public partial class MainWindow : Window
         }
 
         TrackListView.ItemsSource = _displayedRows;
+        string rawSearch = TxtSearch.Text ?? "";
+        if (q.StartsWith("artist:", StringComparison.OrdinalIgnoreCase) && rawSearch.Trim().Length > 7)
+            TxtViewTitle.Text = rawSearch.Trim()[7..].Trim();
+        else
+            TxtViewTitle.Text = _viewTitle;
         TxtViewCount.Text = $"{_filteredTracks.Count:N0} треков";
 
         bool empty = _filteredTracks.Count == 0;
@@ -787,7 +824,7 @@ public partial class MainWindow : Window
 
         _currentTrack = track;
 
-        if (!_audio.LoadAndPlay(track.FullAudioPath))
+        if (!_audio.LoadAndPlay(_library.GetAudioPath(track)))
             return;
 
         UpdateNowPlayingUI();
@@ -1341,6 +1378,48 @@ public partial class MainWindow : Window
             OpenTrackFolder(row.Track);
     }
 
+    private void SearchByArtist(string? artist)
+    {
+        if (string.IsNullOrWhiteSpace(artist)) return;
+        string trimmed = artist.Trim();
+
+        // Close full-art overlay if open
+        if (NowPlayingOverlay.Visibility == Visibility.Visible)
+            NowPlayingOverlay.Visibility = Visibility.Collapsed;
+
+        // Switch to "All tracks" so every track by this artist across the library is shown
+        if (_viewType != "all")
+        {
+            _viewType = "all";
+            _viewId = "";
+            _viewTitle = "Все треки";
+            TxtViewTitle.Text = _viewTitle;
+            RebuildSidebar();
+        }
+
+        _searchDebounce.Stop();
+        TxtSearch.Text = $"artist:{trimmed}";
+        RebuildFilteredList();
+        if (_displayedRows.Count > 0) TrackListView.ScrollIntoView(_displayedRows[0]);
+    }
+
+    private void BarArtist_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_currentTrack == null) return;
+        string artist = DisplayArtist(_currentTrack, _settingsSvc.Settings.UseUnicode);
+        SearchByArtist(artist);
+        e.Handled = true;
+    }
+
+    private void RowArtist_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is TrackRowItem row)
+        {
+            SearchByArtist(row.DisplayArtist);
+            e.Handled = true;
+        }
+    }
+
     private void BtnBarFolder_Click(object sender, RoutedEventArgs e)
     {
         if (_currentTrack != null) OpenTrackFolder(_currentTrack);
@@ -1433,6 +1512,10 @@ public partial class MainWindow : Window
         menu.Items.Add(miNewPl);
 
         menu.Items.Add(new Separator());
+        var miArtist = new System.Windows.Controls.MenuItem { Header = $"Все треки «{row.DisplayArtist}»" };
+        miArtist.Click += (_, _) => SearchByArtist(row.DisplayArtist);
+        menu.Items.Add(miArtist);
+
         var miFolder = new System.Windows.Controls.MenuItem { Header = "Открыть папку трека" };
         miFolder.Click += (_, _) => OpenTrackFolder(track);
         menu.Items.Add(miFolder);
@@ -1441,10 +1524,11 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private static void OpenTrackFolder(TrackDto track)
+    private void OpenTrackFolder(TrackDto track)
     {
-        if (!File.Exists(track.FullAudioPath)) return;
-        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{track.FullAudioPath}\"") { UseShellExecute = true }); }
+        string path = _library.GetAudioPath(track);
+        if (!File.Exists(path)) return;
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
         catch { }
     }
 
@@ -1844,6 +1928,12 @@ public partial class MainWindow : Window
     {
         TxtToast.Text = msg;
         ToastBorder.Visibility = Visibility.Visible;
+        ToastBorder.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation
+        {
+            From = ToastBorder.Opacity < 0.1 ? 0 : ToastBorder.Opacity,
+            To = 1,
+            Duration = TimeSpan.FromMilliseconds(140)
+        });
         _toastTimer.Stop();
         _toastTimer.Start();
     }

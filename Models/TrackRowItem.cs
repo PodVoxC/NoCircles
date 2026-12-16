@@ -6,26 +6,48 @@ using OsuMusicPlayer.Services;
 
 namespace OsuMusicPlayer.Models;
 
+/// <summary>
+/// Ultra-lightweight row wrapper: computes text properties on demand only for the ~15 visible rows in WPF VirtualizingStackPanel.
+/// </summary>
 public sealed class TrackRowItem : INotifyPropertyChanged
 {
     private readonly CoverThumbnailCache? _thumbCache;
+    private readonly bool _useUnicode;
+    private readonly bool _showCover;
     private bool _coverRequested;
     private BitmapImage? _coverImage;
 
     public TrackDto Track { get; }
     public int RowNumber { get; }
-    public string DisplayTitle { get; }
-    public string DisplayArtist { get; }
-    public string SourceLine { get; }
-    public string BpmText { get; }
-    public string DurationText { get; }
-    public Visibility CoverVisibility { get; }
+
+    public string DisplayTitle =>
+        (_useUnicode && !string.IsNullOrEmpty(Track.TitleUnicode)) ? Track.TitleUnicode : Track.Title;
+
+    public string DisplayArtist =>
+        (_useUnicode && !string.IsNullOrEmpty(Track.ArtistUnicode)) ? Track.ArtistUnicode : Track.Artist;
+
+    public string SourceLine
+    {
+        get
+        {
+            bool hasSrc = !string.IsNullOrEmpty(Track.Source);
+            bool hasCre = !string.IsNullOrEmpty(Track.Creator);
+            if (hasSrc && hasCre) return $"{Track.Source} · by {Track.Creator}";
+            if (hasSrc) return Track.Source;
+            if (hasCre) return $"by {Track.Creator}";
+            return "";
+        }
+    }
+
+    public string BpmText => Track.Bpm > 0 ? Track.Bpm.ToString() : "—";
+    public string DurationText => FormatTime(Track.DurationMs / 1000.0);
+    public Visibility CoverVisibility => _showCover ? Visibility.Visible : Visibility.Collapsed;
 
     public ImageSource? CoverImage
     {
         get
         {
-            if (CoverVisibility != Visibility.Visible || _thumbCache == null) return null;
+            if (!_showCover || _thumbCache == null) return null;
             if (_coverImage != null) return _coverImage;
             if (_thumbCache.TryGetCached(Track.Id, out var cached))
             {
@@ -92,14 +114,10 @@ public sealed class TrackRowItem : INotifyPropertyChanged
     {
         Track = track;
         RowNumber = rowNumber;
-        DisplayTitle = (useUnicode && !string.IsNullOrWhiteSpace(track.TitleUnicode)) ? track.TitleUnicode : track.Title;
-        DisplayArtist = (useUnicode && !string.IsNullOrWhiteSpace(track.ArtistUnicode)) ? track.ArtistUnicode : track.Artist;
-        SourceLine = string.Join(" · ", new[] { track.Source, string.IsNullOrWhiteSpace(track.Creator) ? "" : $"by {track.Creator}" }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        BpmText = track.Bpm > 0 ? track.Bpm.ToString() : "—";
-        DurationText = FormatTime(track.DurationMs / 1000.0);
+        _useUnicode = useUnicode;
         _isLiked = isLiked;
         _isPlaying = isPlaying;
-        CoverVisibility = showCover ? Visibility.Visible : Visibility.Collapsed;
+        _showCover = showCover;
         _thumbCache = thumbCache;
     }
 

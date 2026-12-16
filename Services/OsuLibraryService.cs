@@ -9,22 +9,29 @@ public sealed class TrackDto
 {
     public int Id { get; set; }
     public string Title { get; set; } = "";
-    public string TitleUnicode { get; set; } = "";
+    public string TitleUnicode { get; set; } = ""; // empty when identical to Title (saves RAM)
     public string Artist { get; set; } = "";
-    public string ArtistUnicode { get; set; } = "";
+    public string ArtistUnicode { get; set; } = ""; // empty when identical to Artist (saves RAM)
     public string Creator { get; set; } = "";
     public string Source { get; set; } = "";
-    public string Tags { get; set; } = "";
     public int DurationMs { get; set; }
     public int Bpm { get; set; }
     public int SetId { get; set; }
     public long AddedTicks { get; set; }
-    public string Key { get; set; } = ""; // Stable key for favorites/playlists: relative audio path
-    public List<int> Collections { get; set; } = new();
+    public string Key { get; set; } = ""; // Relative path inside SongsDir using '/'
+    public int[]? Collections { get; set; }
 
-    [JsonIgnore] public string FullAudioPath { get; set; } = "";
-    [JsonIgnore] public string FolderPath { get; set; } = "";
-    [JsonIgnore] public string? SampleOsuPath { get; set; }
+    // Lowercased UTF-8 tags (half the RAM of UTF-16 string, zero-alloc fast search)
+    [JsonIgnore] public byte[]? TagsUtf8 { get; set; }
+
+    public bool MatchesTag(ReadOnlySpan<byte> lowerUtf8Term) =>
+        TagsUtf8 != null && TagsUtf8.AsSpan().IndexOf(lowerUtf8Term) >= 0;
+
+    public string GetFullAudioPath(string songsDir) =>
+        Path.Combine(songsDir, Key.Replace('/', '\\'));
+
+    public string GetFolderPath(string songsDir) =>
+        Path.GetDirectoryName(GetFullAudioPath(songsDir)) ?? songsDir;
 }
 
 public sealed class CollectionDto
@@ -80,19 +87,24 @@ public sealed class OsuLibraryService
         lock (_lock) return _byId.TryGetValue(id, out var t) ? t : null;
     }
 
+    public string SongsDir => _snapshot.SongsDir;
+
+    public string GetAudioPath(TrackDto track) => track.GetFullAudioPath(_snapshot.SongsDir);
+
     public string? GetCoverPath(int id)
     {
         if (_coverCache.TryGetValue(id, out var cached))
             return cached;
 
         var track = GetTrack(id);
-        if (track == null || !Directory.Exists(track.FolderPath))
+        string folderPath = track != null ? track.GetFolderPath(_snapshot.SongsDir) : "";
+        if (track == null || !Directory.Exists(folderPath))
         {
             _coverCache[id] = null;
             return null;
         }
 
-        string? resolved = ResolveCoverForTrack(track);
+        string? resolved = ResolveCoverForFolder(folderPath);
         _coverCache[id] = resolved;
         return resolved;
     }
@@ -167,9 +179,9 @@ public sealed class OsuLibraryService
         {
             var t = list[i];
             t.Id = i + 1;
-            if (trackColSets.TryGetValue(t.FullAudioPath, out var colSet) && colSet.Count > 0)
+            if (trackColSets.TryGetValue(t.Key, out var colSet) && colSet.Count > 0)
             {
-                t.Collections = colSet.OrderBy(x => x).ToList();
+                t.Collections = colSet.OrderBy(x => x).ToArray();
                 foreach (var cid in t.Collections)
                     if (cid >= 0 && cid < colCounts.Length) colCounts[cid]++;
             }
@@ -289,6 +301,15 @@ public sealed class OsuLibraryService
         }
         catch { }
 
+        var internPool = new Dictionary<string, string>(4096, StringComparer.Ordinal);
+        string Intern(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            if (internPool.TryGetValue(s, out var existing)) return existing;
+            internPool[s] = s;
+            return s;
+        }
+
         for (int i = 0; i < count; i++)
         {
             if (ver < 20191106) r.ReadInt32();
@@ -374,59 +395,47 @@ public sealed class OsuLibraryService
 
             seenFolders.Add(folderPath);
 
-            string fullAudioPath;
-            try
-            {
-                fullAudioPath = Path.Combine(folderPath, audioFile);
-            }
-            catch
-            {
-                continue;
-            }
+            string relKey = Path.Combine(folder, audioFile).Replace('\\', '/');
 
             // Register collection membership even if track was already added via another diff
             if (!string.IsNullOrEmpty(md5) && md5ToCols.TryGetValue(md5, out var colList))
             {
-                if (!trackColSets.TryGetValue(fullAudioPath, out var cset))
+                if (!trackColSets.TryGetValue(relKey, out var cset))
                 {
                     cset = new HashSet<int>();
-                    trackColSets[fullAudioPath] = cset;
+                    trackColSets[relKey] = cset;
                 }
                 foreach (var cid in colList) cset.Add(cid);
             }
 
-            if (byAudioPath.TryGetValue(fullAudioPath, out var existing))
+            if (byAudioPath.TryGetValue(relKey, out var existing))
             {
                 // Keep longest duration & latest timestamp across diffs
                 if (totalMs > existing.DurationMs) existing.DurationMs = totalMs;
                 if (lastMod > existing.AddedTicks) existing.AddedTicks = lastMod;
-                if (existing.SampleOsuPath == null && !string.IsNullOrWhiteSpace(osuFile))
-                {
-                    existing.SampleOsuPath = Path.Combine(folderPath, osuFile);
-                }
                 continue;
             }
 
-            string relKey = Path.Combine(folder, audioFile).Replace('\\', '/');
-            string? sampleOsu = !string.IsNullOrWhiteSpace(osuFile) ? Path.Combine(folderPath, osuFile) : null;
+            string cleanTitle = string.IsNullOrWhiteSpace(title) ? Path.GetFileNameWithoutExtension(audioFile) : title;
+            string cleanTitleUni = (!string.IsNullOrWhiteSpace(titleUni) && !titleUni.Equals(cleanTitle, StringComparison.Ordinal)) ? titleUni : "";
+            string cleanArtist = Intern(string.IsNullOrWhiteSpace(artist) ? "Unknown Artist" : artist);
+            string cleanArtistUni = (!string.IsNullOrWhiteSpace(artistUni) && !artistUni.Equals(cleanArtist, StringComparison.Ordinal)) ? Intern(artistUni) : "";
+            byte[]? tagsUtf8 = string.IsNullOrWhiteSpace(tags) ? null : Encoding.UTF8.GetBytes(tags.ToLowerInvariant());
 
-            byAudioPath[fullAudioPath] = new TrackDto
+            byAudioPath[relKey] = new TrackDto
             {
-                Title = string.IsNullOrWhiteSpace(title) ? Path.GetFileNameWithoutExtension(audioFile) : title,
-                TitleUnicode = string.IsNullOrWhiteSpace(titleUni) ? title : titleUni,
-                Artist = string.IsNullOrWhiteSpace(artist) ? "Unknown Artist" : artist,
-                ArtistUnicode = string.IsNullOrWhiteSpace(artistUni) ? artist : artistUni,
-                Creator = creator,
-                Source = source,
-                Tags = tags,
+                Title = cleanTitle,
+                TitleUnicode = cleanTitleUni,
+                Artist = cleanArtist,
+                ArtistUnicode = cleanArtistUni,
+                Creator = Intern(creator),
+                Source = Intern(source),
+                TagsUtf8 = tagsUtf8,
                 DurationMs = Math.Max(0, totalMs),
                 Bpm = firstBpm > 0 && firstBpm < 1000 ? (int)Math.Round(firstBpm) : 0,
                 SetId = setId,
                 AddedTicks = lastMod,
-                Key = relKey,
-                FullAudioPath = fullAudioPath,
-                FolderPath = folderPath,
-                SampleOsuPath = sampleOsu
+                Key = relKey
             };
         }
     }
@@ -476,26 +485,27 @@ public sealed class OsuLibraryService
                         .FirstOrDefault();
                     if (largest != null) fullAudio = largest.FullName;
                 }
-                if (fullAudio == null || byAudioPath.ContainsKey(fullAudio)) continue;
-
+                if (fullAudio == null) continue;
                 string relKey = Path.GetRelativePath(songsDir, fullAudio).Replace('\\', '/');
-                byAudioPath[fullAudio] = new TrackDto
+                if (byAudioPath.ContainsKey(relKey)) continue;
+
+                string cleanTitle = string.IsNullOrWhiteSpace(title) ? dir.Name : title;
+                string cleanArtist = string.IsNullOrWhiteSpace(artist) ? "Unknown Artist" : artist;
+
+                byAudioPath[relKey] = new TrackDto
                 {
-                    Title = string.IsNullOrWhiteSpace(title) ? dir.Name : title,
-                    TitleUnicode = string.IsNullOrWhiteSpace(titleUni) ? (title ?? dir.Name) : titleUni,
-                    Artist = string.IsNullOrWhiteSpace(artist) ? "Unknown Artist" : artist,
-                    ArtistUnicode = string.IsNullOrWhiteSpace(artistUni) ? (artist ?? "Unknown Artist") : artistUni,
+                    Title = cleanTitle,
+                    TitleUnicode = (!string.IsNullOrWhiteSpace(titleUni) && !titleUni.Equals(cleanTitle, StringComparison.Ordinal)) ? titleUni : "",
+                    Artist = cleanArtist,
+                    ArtistUnicode = (!string.IsNullOrWhiteSpace(artistUni) && !artistUni.Equals(cleanArtist, StringComparison.Ordinal)) ? artistUni : "",
                     Creator = creator ?? "",
                     Source = source ?? "",
-                    Tags = tags ?? "",
+                    TagsUtf8 = string.IsNullOrWhiteSpace(tags) ? null : Encoding.UTF8.GetBytes(tags.ToLowerInvariant()),
                     DurationMs = 0,
                     Bpm = 0,
                     SetId = setId,
                     AddedTicks = dir.LastWriteTimeUtc.Ticks,
-                    Key = relKey,
-                    FullAudioPath = fullAudio,
-                    FolderPath = dir.FullName,
-                    SampleOsuPath = osuFiles[0].FullName
+                    Key = relKey
                 };
             }
             catch { }
@@ -541,18 +551,15 @@ public sealed class OsuLibraryService
         }
     }
 
-    private static string? ResolveCoverForTrack(TrackDto track)
+    private static string? ResolveCoverForFolder(string folderPath)
     {
-        // 1. Try reading [Events] background from sample .osu (or first .osu in folder)
-        string? osuPath = track.SampleOsuPath;
-        if (osuPath == null || !File.Exists(osuPath))
+        // 1. Try reading [Events] background from first .osu in folder
+        string? osuPath = null;
+        try
         {
-            try
-            {
-                osuPath = Directory.EnumerateFiles(track.FolderPath, "*.osu").FirstOrDefault();
-            }
-            catch { }
+            osuPath = Directory.EnumerateFiles(folderPath, "*.osu").FirstOrDefault();
         }
+        catch { }
 
         if (osuPath != null)
         {
@@ -579,7 +586,7 @@ public sealed class OsuLibraryService
                             string bg = parts[2].Trim().Trim('"').Replace('/', '\\').TrimStart('\\');
                             if (bg.Length > 0)
                             {
-                                string fullBg = Path.Combine(track.FolderPath, bg);
+                                string fullBg = Path.Combine(folderPath, bg);
                                 if (File.Exists(fullBg) && ImageExts.Contains(Path.GetExtension(fullBg)))
                                     return fullBg;
                             }
@@ -593,7 +600,7 @@ public sealed class OsuLibraryService
         // 2. Fallback: largest image in folder root
         try
         {
-            var img = new DirectoryInfo(track.FolderPath)
+            var img = new DirectoryInfo(folderPath)
                 .GetFiles()
                 .Where(f => ImageExts.Contains(f.Extension))
                 .OrderByDescending(f => f.Length)

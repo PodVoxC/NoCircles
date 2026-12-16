@@ -245,20 +245,25 @@
                 </Grid.RowDefinitions>
 
                 <!-- Top Header Bar -->
-                <DockPanel Grid.Row="0" Margin="20,16,20,12">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock x:Name="TxtViewTitle" Text="Все треки" FontSize="21" FontWeight="Bold" MaxWidth="260" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="TxtViewCount" Text="0 треков" FontSize="13" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Bottom" Margin="10,0,0,3"/>
+                <Grid Grid.Row="0" Margin="20,14,20,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,14,0">
+                        <TextBlock x:Name="TxtViewTitle" Text="Все треки" FontSize="19" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="TxtViewCount" Text="0 треков" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,1,0,0"/>
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Grid Width="290" Margin="0,0,10,0">
-                            <TextBox x:Name="TxtSearch" Style="{StaticResource DarkTextBox}" Height="34" Padding="12,6,28,6" TextChanged="TxtSearch_TextChanged"/>
-                            <TextBlock x:Name="TxtSearchHint" Text="Поиск: трек, артист, тег, маппер... (Ctrl+F)" Foreground="{StaticResource MutedBrush}" FontSize="12.5" VerticalAlignment="Center" Margin="13,0,0,0" IsHitTestVisible="False"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Grid Width="240" Margin="0,0,8,0">
+                            <TextBox x:Name="TxtSearch" Style="{StaticResource DarkTextBox}" Height="34" Padding="11,6,28,6" TextChanged="TxtSearch_TextChanged"/>
+                            <TextBlock x:Name="TxtSearchHint" Text="Поиск... (Ctrl+F)" Foreground="{StaticResource MutedBrush}" FontSize="12.5" VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False"/>
                             <Button x:Name="BtnClearSearch" Content="×" Style="{StaticResource IconBtn}" Width="24" Height="24" FontSize="14" HorizontalAlignment="Right" Margin="0,0,4,0" Visibility="Collapsed" Click="BtnClearSearch_Click"/>
                         </Grid>
 
-                        <ComboBox x:Name="CmbSort" Width="154" Height="34" Margin="0,0,10,0" FontSize="12.5" SelectionChanged="CmbSort_SelectionChanged"
+                        <ComboBox x:Name="CmbSort" Width="142" Height="34" Margin="0,0,8,0" FontSize="12.5" SelectionChanged="CmbSort_SelectionChanged"
                                   Style="{StaticResource DarkComboBox}">
                             <ComboBoxItem Content="По дате" Tag="added"/>
                             <ComboBoxItem Content="По названию" Tag="title"/>
@@ -270,7 +275,7 @@
 
                         <Button Content="⇄ Случайно" Style="{StaticResource PrimaryBtn}" Click="BtnShufflePlay_Click"/>
                     </StackPanel>
-                </DockPanel>
+                </Grid>
 
                 <!-- Table Column Headers -->
                 <Border Grid.Row="1" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="24,6,26,6">
@@ -377,7 +382,8 @@
                                                 </Style>
                                             </TextBlock.Style>
                                         </TextBlock>
-                                        <TextBlock Text="{Binding DisplayArtist}" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding DisplayArtist}" FontSize="12" Style="{StaticResource ArtistLinkText}" HorizontalAlignment="Left"
+                                                   MouseLeftButtonUp="RowArtist_Click" Tag="{Binding}"/>
                                     </StackPanel>
                                 </DockPanel>
 
@@ -436,7 +442,9 @@
                         </Border>
                         <StackPanel VerticalAlignment="Center" MaxWidth="440">
                             <TextBlock x:Name="TxtNpTitle" Text="Ничего не играет" FontSize="28" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                            <TextBlock x:Name="TxtNpArtist" Text="Выберите трек" FontSize="17" Foreground="#CFD6EB" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                            <TextBlock x:Name="TxtNpArtist" Text="Выберите трек" FontSize="17" TextWrapping="Wrap" Margin="0,0,0,12"
+                                       Style="{StaticResource ArtistLinkText}" Foreground="#CFD6EB" HorizontalAlignment="Left"
+                                       MouseLeftButtonUp="BarArtist_Click"/>
                             <TextBlock x:Name="TxtNpExtra" Text="" FontSize="13" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,18"/>
                             <StackPanel Orientation="Horizontal">
                                 <Button x:Name="BtnNpOsuLink" Content="Открыть на osu.ppy.sh ↗" Style="{StaticResource PillBtn}" Margin="0,0,8,0" Click="BtnNpOsuLink_Click"/>
@@ -446,10 +454,16 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- Toast Notification -->
-                <Border x:Name="ToastBorder" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,16"
-                        Background="#F2141824" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="18" Padding="16,8" IsHitTestVisible="False">
-                    <TextBlock x:Name="TxtToast" Foreground="White" FontSize="12.5"/>
+                <!-- Minimal Subtle Toast (bottom-right, non-intrusive, animated fade) -->
+                <Border x:Name="ToastBorder" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,18,14"
+                        Background="#EB141824" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="10" Padding="0" IsHitTestVisible="False">
+                    <Border.Effect>
+                        <DropShadowEffect Color="Black" BlurRadius="16" ShadowDepth="4" Opacity="0.55"/>
+                    </Border.Effect>
+                    <DockPanel>
+                        <Border DockPanel.Dock="Left" Width="3" Background="{StaticResource AccentBrush}" CornerRadius="2,0,0,2" Margin="0,5,0,5"/>
+                        <TextBlock x:Name="TxtToast" Foreground="#E4E8F5" FontSize="12" Margin="12,8,14,8"/>
+                    </DockPanel>
                 </Border>
             </Grid>
 
@@ -574,7 +588,9 @@
                     </StackPanel>
                     <StackPanel VerticalAlignment="Center" Margin="12,0,0,0">
                         <TextBlock x:Name="TxtBarTitle" Text="Ничего не играет" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="TxtBarArtist" Text="Двойной клик по треку для запуска" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                        <TextBlock x:Name="TxtBarArtist" Text="Двойной клик по треку для запуска" FontSize="12" Margin="0,2,0,0"
+                                   Style="{StaticResource ArtistLinkText}" HorizontalAlignment="Left"
+                                   MouseLeftButtonUp="BarArtist_Click"/>
                     </StackPanel>
                 </DockPanel>
 
