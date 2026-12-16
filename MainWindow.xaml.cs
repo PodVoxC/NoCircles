@@ -46,6 +46,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _searchDebounce;
     private readonly DispatcherTimer _toastTimer;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
+    private MiniPlayerWindow? _miniPlayer;
+    private int _savePosTickCounter;
+    private bool _restoredLastSession;
     private bool _reallyExiting;
 
     // Library & view state
@@ -73,6 +76,7 @@ public partial class MainWindow : Window
     private bool _isSeeking;
     private bool _suppressNavSelect;
     private bool _suppressSpeedSlider;
+    private bool _suppressSettingsSync;
     private bool _queueVisible;
 
     public MainWindow()
@@ -121,6 +125,12 @@ public partial class MainWindow : Window
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
         SourceInitialized += MainWindow_SourceInitialized;
+
+        if (App.StartMinimized)
+        {
+            ShowInTaskbar = false;
+            WindowState = WindowState.Minimized;
+        }
     }
 
     private void MainWindow_SourceInitialized(object? sender, EventArgs e)
@@ -148,6 +158,15 @@ public partial class MainWindow : Window
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         SetupTrayIcon();
+
+        if (App.StartMinimized)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                Hide();
+                ShowInTaskbar = true;
+            });
+        }
 
         // Restore saved settings
         var s = _settingsSvc.Settings;
@@ -266,6 +285,7 @@ public partial class MainWindow : Window
 
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("Открыть плеер", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
+        menu.Items.Add("Мини-плеер", null, (_, _) => Dispatcher.Invoke(OpenMiniPlayer));
         menu.Items.Add("Пауза / Воспроизвести", null, (_, _) => Dispatcher.Invoke(TogglePlayPause));
         menu.Items.Add("Следующий трек", null, (_, _) => Dispatcher.Invoke(() => PlayNext(false)));
         menu.Items.Add("Проверить обновления", null, (_, _) => Dispatcher.Invoke(() => { RestoreFromTray(); _ = CheckForUpdatesAsync(silent: false); }));
@@ -283,17 +303,82 @@ public partial class MainWindow : Window
 
     private void RestoreFromTray()
     {
+        _miniPlayer?.Hide();
         Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
     }
 
+    private void BtnMiniPlayer_Click(object sender, RoutedEventArgs e) => OpenMiniPlayer();
+
+    private void OpenMiniPlayer()
+    {
+        if (_miniPlayer == null)
+        {
+            _miniPlayer = new MiniPlayerWindow(
+                onPlayPause: TogglePlayPause,
+                onPrev: PlayPrev,
+                onNext: () => PlayNext(false),
+                onLike: () => { if (_currentTrack != null) ToggleFavorite(_currentTrack); },
+                onSeekRatio: ratio =>
+                {
+                    if (_audio.HasTrack && _audio.TotalTime.TotalSeconds > 0)
+                    {
+                        double sec = ratio * _audio.TotalTime.TotalSeconds;
+                        _audio.Seek(TimeSpan.FromSeconds(sec));
+                        SaveLastPlaybackPosition(forceSave: true);
+                    }
+                },
+                onVolumeDelta: delta =>
+                {
+                    VolumeSlider.Value = Math.Clamp(VolumeSlider.Value + delta, 0.0, 1.0);
+                    _miniPlayer?.ShowVolumeBadge(_audio.Volume);
+                },
+                onExpand: RestoreFromTray,
+                onHideToTray: () => _miniPlayer?.Hide(),
+                onPositionSaved: (l, t) =>
+                {
+                    _settingsSvc.Settings.MiniLeft = l;
+                    _settingsSvc.Settings.MiniTop = t;
+                    _settingsSvc.Save();
+                });
+            _miniPlayer.PositionWindow(_settingsSvc.Settings.MiniLeft, _settingsSvc.Settings.MiniTop);
+        }
+
+        _miniPlayer.SetAutoFade(_settingsSvc.Settings.MiniPlayerAutoFade);
+        SyncMiniPlayerFull();
+        Hide();
+        _miniPlayer.Show();
+        _miniPlayer.Activate();
+    }
+
+    private void SyncMiniPlayerFull()
+    {
+        if (_miniPlayer == null) return;
+        bool uni = _settingsSvc.Settings.UseUnicode;
+        string title = _currentTrack != null ? DisplayTitle(_currentTrack, uni) : "Ничего не играет";
+        string artist = _currentTrack != null ? DisplayArtist(_currentTrack, uni) : "NoCircles";
+        bool liked = _currentTrack != null && _favSet.Contains(_currentTrack.Key);
+        _miniPlayer.UpdateTrack(title, artist, BarCoverImage.Source, liked, _audio.IsPlaying);
+        if (_audio.HasTrack)
+            _miniPlayer.UpdateProgress(_audio.CurrentTime.TotalSeconds, _audio.TotalTime.TotalSeconds);
+    }
+
+    private void SaveLastPlaybackPosition(bool forceSave)
+    {
+        if (_currentTrack == null) return;
+        _settingsSvc.Settings.LastTrackKey = _currentTrack.Key;
+        _settingsSvc.Settings.LastPositionSec = _audio.HasTrack ? Math.Round(_audio.CurrentTime.TotalSeconds, 1) : 0;
+        if (forceSave) _settingsSvc.Save();
+    }
+
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        SaveLastPlaybackPosition(forceSave: true);
         if (!_reallyExiting)
         {
             e.Cancel = true;
-            Hide();
+            OpenMiniPlayer();
             return;
         }
         CleanupResources();
@@ -301,6 +386,7 @@ public partial class MainWindow : Window
 
     private void ExitApp()
     {
+        SaveLastPlaybackPosition(forceSave: true);
         _reallyExiting = true;
         CleanupResources();
         System.Windows.Application.Current.Shutdown();
@@ -321,6 +407,8 @@ public partial class MainWindow : Window
         catch { }
 
         _uiTimer.Stop();
+        try { _miniPlayer?.Close(); } catch { }
+        _miniPlayer = null;
         _audio.Dispose();
         if (_trayIcon != null)
         {
@@ -342,7 +430,34 @@ public partial class MainWindow : Window
         SyncFavSet();
         RebuildSidebar();
         RebuildFilteredList();
+        TryRestoreLastSessionTrack();
         GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+    }
+
+    private void TryRestoreLastSessionTrack()
+    {
+        if (_restoredLastSession || _currentTrack != null) return;
+        _restoredLastSession = true;
+
+        var s = _settingsSvc.Settings;
+        if (string.IsNullOrWhiteSpace(s.LastTrackKey)) return;
+        if (!_trackByKey.TryGetValue(s.LastTrackKey, out var track)) return;
+
+        var startPos = TimeSpan.FromSeconds(Math.Max(0, s.LastPositionSec));
+        if (!_audio.LoadPaused(track.FullAudioPath, startPos)) return;
+
+        _currentTrack = track;
+        _playContext = new List<TrackDto>(_filteredTracks);
+        RebuildPlayOrder(track);
+        UpdateNowPlayingUI();
+        UpdatePlayingRowHighlights();
+
+        double curSec = _audio.CurrentTime.TotalSeconds;
+        double totSec = _audio.TotalTime.TotalSeconds;
+        TxtTimeCurrent.Text = TrackRowItem.FormatTime(curSec);
+        TxtTimeTotal.Text = TrackRowItem.FormatTime(totSec);
+        if (totSec > 0) SeekSlider.Value = Math.Clamp((curSec / totSec) * 1000.0, 0, 1000);
+        SyncMiniPlayerFull();
     }
 
     private void SyncFavSet()
@@ -672,6 +787,7 @@ public partial class MainWindow : Window
         UpdateNowPlayingUI();
         UpdatePlayingRowHighlights();
         RefreshUpNextQueue();
+        SaveLastPlaybackPosition(forceSave: true);
 
         _userData.RecordRecent(track.Key);
         RebuildSidebar();
@@ -707,6 +823,7 @@ public partial class MainWindow : Window
 
         UpdateBarLikeUI();
         UpdatePlayPauseIcon();
+        SyncMiniPlayerFull();
 
         // Load cover asynchronously without blocking UI
         int trackId = _currentTrack.Id;
@@ -738,11 +855,13 @@ public partial class MainWindow : Window
             NpCoverImage.Source = large;
             AmbientBgImage.Source = small;
             NpBgImage.Source = large;
+            SyncMiniPlayerFull();
         }
         catch
         {
             BarCoverImage.Source = null;
             NpCoverImage.Source = null;
+            SyncMiniPlayerFull();
         }
     }
 
@@ -763,6 +882,7 @@ public partial class MainWindow : Window
         bool playing = _audio.IsPlaying;
         PathPlay.Visibility = playing ? Visibility.Collapsed : Visibility.Visible;
         PathPause.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
+        _miniPlayer?.UpdatePlayState(playing);
     }
 
     private void UiTimer_Tick(object? sender, EventArgs e)
@@ -780,6 +900,16 @@ public partial class MainWindow : Window
             TxtTimeTotal.Text = TrackRowItem.FormatTime(durSec);
             if (durSec > 0)
                 SeekSlider.Value = Math.Clamp((cur.TotalSeconds / durSec) * 1000.0, 0, 1000);
+        }
+
+        if (_miniPlayer is { IsVisible: true })
+            _miniPlayer.UpdateProgress(cur.TotalSeconds, durSec);
+
+        // Persist playback position every ~5 seconds while playing
+        if (_audio.IsPlaying && ++_savePosTickCounter >= 20)
+        {
+            _savePosTickCounter = 0;
+            SaveLastPlaybackPosition(forceSave: true);
         }
     }
 
@@ -873,7 +1003,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_audio.IsPlaying) _audio.Pause();
+        if (_audio.IsPlaying)
+        {
+            _audio.Pause();
+            SaveLastPlaybackPosition(forceSave: true);
+        }
         else _audio.Play();
         UpdatePlayPauseIcon();
     }
@@ -1037,6 +1171,7 @@ public partial class MainWindow : Window
         {
             double targetSec = (SeekSlider.Value / 1000.0) * _audio.TotalTime.TotalSeconds;
             _audio.Seek(TimeSpan.FromSeconds(targetSec));
+            SaveLastPlaybackPosition(forceSave: true);
         }
         _isSeeking = false;
         e.Handled = true;
@@ -1074,7 +1209,26 @@ public partial class MainWindow : Window
     }
 
     // --- Speed / Nightcore ---
-    private void BtnSpeed_Click(object sender, RoutedEventArgs e) => SpeedPopup.IsOpen = !SpeedPopup.IsOpen;
+    private DateTime _speedPopupClosedAt = DateTime.MinValue;
+
+    private void SpeedPopup_Closed(object? sender, EventArgs e)
+    {
+        _speedPopupClosedAt = DateTime.UtcNow;
+    }
+
+    private void BtnSpeed_Click(object sender, RoutedEventArgs e)
+    {
+        if (SpeedPopup.IsOpen)
+        {
+            SpeedPopup.IsOpen = false;
+            return;
+        }
+        // Prevent immediate reopen when click on BtnSpeed just dismissed the popup on MouseDown
+        if ((DateTime.UtcNow - _speedPopupClosedAt).TotalMilliseconds < 250)
+            return;
+
+        SpeedPopup.IsOpen = true;
+    }
 
     private void SpeedPreset_Click(object sender, RoutedEventArgs e)
     {
@@ -1150,6 +1304,7 @@ public partial class MainWindow : Window
         bool liked = _currentTrack != null && _favSet.Contains(_currentTrack.Key);
         BtnBarLike.Foreground = liked ? accent : muted;
         PathBarLike.Fill = liked ? accent : System.Windows.Media.Brushes.Transparent;
+        _miniPlayer?.UpdateLike(liked);
     }
 
     private void BtnBarLike_Click(object sender, RoutedEventArgs e)
@@ -1489,28 +1644,115 @@ public partial class MainWindow : Window
 
     private void BtnSettings_Click(object sender, RoutedEventArgs e)
     {
-        var win = new SettingsWindow(
-            _settingsSvc,
-            _library.OsuDir,
-            _updater.CurrentVersionString,
-            onListCoversChanged: enabled =>
-            {
-                if (!enabled) _thumbCache.Clear();
-                RebuildFilteredList();
-            },
-            onUnicodeChanged: _ =>
-            {
-                UpdateToggleButtons();
-                UpdateNowPlayingUI();
-                RebuildFilteredList();
-                RefreshUpNextQueue();
-            },
-            onPickFolder: () => BtnPickFolder_Click(this, new RoutedEventArgs()),
-            onCheckUpdate: () => { _ = CheckForUpdatesAsync(silent: false); })
+        if (SettingsOverlay.Visibility == Visibility.Visible)
         {
-            Owner = this
-        };
-        win.ShowDialog();
+            CloseSettingsOverlay();
+            return;
+        }
+        OpenSettingsOverlay();
+    }
+
+    private void OpenSettingsOverlay()
+    {
+        _suppressSettingsSync = true;
+        ChkSetListCovers.IsChecked = _settingsSvc.Settings.ShowListCovers;
+        ChkSetUnicode.IsChecked = _settingsSvc.Settings.UseUnicode;
+        ChkSetMiniFade.IsChecked = _settingsSvc.Settings.MiniPlayerAutoFade;
+        ChkSetAutoStart.IsChecked = AppSettingsService.IsAutoStartEnabled();
+        TxtSettingsOsuDir.Text = _library.OsuDir;
+        TxtSettingsVersion.Text = $"NoCircles {_updater.CurrentVersionString}";
+        TxtSettingsSub.Text = $"Версия {_updater.CurrentVersionString} · настройки сохраняются автоматически";
+        _suppressSettingsSync = false;
+
+        SettingsOverlay.Opacity = 0;
+        SettingsOverlay.Visibility = Visibility.Visible;
+        SettingsOverlay.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation
+        {
+            From = 0,
+            To = 1,
+            Duration = TimeSpan.FromMilliseconds(150),
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        });
+    }
+
+    private void CloseSettingsOverlay()
+    {
+        SettingsOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void BtnCloseSettings_Click(object sender, RoutedEventArgs e) => CloseSettingsOverlay();
+
+    private void SettingsBackdrop_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        CloseSettingsOverlay();
+        e.Handled = true;
+    }
+
+    private void SettingsCard_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        // Prevent clicks inside the card from closing the overlay
+        e.Handled = true;
+    }
+
+    private void SettingsToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSettingsSync) return;
+
+        bool newCovers = ChkSetListCovers.IsChecked == true;
+        bool newUnicode = ChkSetUnicode.IsChecked == true;
+        bool newMiniFade = ChkSetMiniFade.IsChecked == true;
+
+        bool coversChanged = _settingsSvc.Settings.ShowListCovers != newCovers;
+        bool uniChanged = _settingsSvc.Settings.UseUnicode != newUnicode;
+        bool fadeChanged = _settingsSvc.Settings.MiniPlayerAutoFade != newMiniFade;
+
+        _settingsSvc.Settings.ShowListCovers = newCovers;
+        _settingsSvc.Settings.UseUnicode = newUnicode;
+        _settingsSvc.Settings.MiniPlayerAutoFade = newMiniFade;
+        _settingsSvc.Save();
+
+        if (coversChanged)
+        {
+            if (!newCovers) _thumbCache.Clear();
+            RebuildFilteredList();
+        }
+        if (uniChanged)
+        {
+            UpdateToggleButtons();
+            UpdateNowPlayingUI();
+            if (!coversChanged) RebuildFilteredList();
+            RefreshUpNextQueue();
+        }
+        if (fadeChanged)
+        {
+            _miniPlayer?.SetAutoFade(newMiniFade);
+        }
+    }
+
+    private void SettingsAutoStart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSettingsSync) return;
+        bool val = ChkSetAutoStart.IsChecked == true;
+        AppSettingsService.SetAutoStart(val);
+        ShowToast(val ? "Автозапуск с Windows включён" : "Автозапуск с Windows выключен");
+    }
+
+    private void BtnSettingsPickFolder_Click(object sender, RoutedEventArgs e)
+    {
+        BtnPickFolder_Click(this, new RoutedEventArgs());
+        TxtSettingsOsuDir.Text = _settingsSvc.Settings.OsuDir ?? _library.OsuDir;
+    }
+
+    private void BtnSettingsGitHub_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo($"https://github.com/{UpdateService.RepoOwner}/{UpdateService.RepoName}") { UseShellExecute = true }); }
+        catch { }
+    }
+
+    private void BtnSettingsCheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        CloseSettingsOverlay();
+        _ = CheckForUpdatesAsync(silent: false);
     }
 
     private async void BtnRescan_Click(object sender, RoutedEventArgs e)
@@ -1561,6 +1803,12 @@ public partial class MainWindow : Window
         }
         if (e.Key == Key.Escape)
         {
+            if (SettingsOverlay.Visibility == Visibility.Visible)
+            {
+                CloseSettingsOverlay();
+                e.Handled = true;
+                return;
+            }
             if (NowPlayingOverlay.Visibility == Visibility.Visible)
             {
                 NowPlayingOverlay.Visibility = Visibility.Collapsed;
@@ -1624,17 +1872,24 @@ public partial class MainWindow : Window
 
     private static System.Drawing.Icon CreateTrayIcon()
     {
+        try
+        {
+            var res = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/app.ico"));
+            if (res?.Stream != null)
+            {
+                using (res.Stream)
+                    return new System.Drawing.Icon(res.Stream, 32, 32);
+            }
+        }
+        catch { }
+
         using var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(System.Drawing.Color.Transparent);
             using var pink = new SolidBrush(System.Drawing.Color.FromArgb(255, 102, 170));
-            using var white = new System.Drawing.Pen(System.Drawing.Color.White, 2.5f);
             g.FillEllipse(pink, 2, 2, 28, 28);
-            g.DrawEllipse(white, 3, 3, 26, 26);
-            PointF[] tri = { new(13, 10), new(13, 22), new(23, 16) };
-            g.FillPolygon(System.Drawing.Brushes.White, tri);
         }
         return System.Drawing.Icon.FromHandle(bmp.GetHicon());
     }

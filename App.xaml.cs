@@ -7,11 +7,14 @@ namespace OsuMusicPlayer;
 
 public partial class App : System.Windows.Application
 {
+    public static bool StartMinimized { get; private set; }
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        StartMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         DispatcherUnhandledException += (_, args) =>
         {
             LogCrash(args.Exception);

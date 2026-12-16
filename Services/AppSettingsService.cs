@@ -16,6 +16,11 @@ public sealed class AppSettings
     public string SortMode { get; set; } = "added";
     public bool SidebarVisible { get; set; } = true;
     public bool ShowListCovers { get; set; } = true;
+    public string? LastTrackKey { get; set; }
+    public double LastPositionSec { get; set; }
+    public double? MiniLeft { get; set; }
+    public double? MiniTop { get; set; }
+    public bool MiniPlayerAutoFade { get; set; } = true;
 }
 
 public sealed class AppSettingsService
@@ -61,6 +66,43 @@ public sealed class AppSettingsService
             }
             catch { }
         }
+    }
+
+    private const string RunRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValueName = "NoCircles";
+
+    public static bool IsAutoStartEnabled()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunRegKey, false);
+            var val = key?.GetValue(RunValueName) as string;
+            return !string.IsNullOrWhiteSpace(val);
+        }
+        catch { return false; }
+    }
+
+    public static bool SetAutoStart(bool enabled)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunRegKey, true)
+                ?? Registry.CurrentUser.CreateSubKey(RunRegKey);
+            if (key == null) return false;
+
+            if (enabled)
+            {
+                string? exe = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(exe)) return false;
+                key.SetValue(RunValueName, $"\"{exe}\" --minimized");
+            }
+            else
+            {
+                key.DeleteValue(RunValueName, false);
+            }
+            return true;
+        }
+        catch { return false; }
     }
 
     public static string ResolveWritableDataDir(string appDir)

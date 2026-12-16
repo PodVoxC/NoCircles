@@ -210,7 +210,11 @@ public sealed class AudioPlayerService : IDisposable
         }
     }
 
-    public bool LoadAndPlay(string filePath)
+    public bool LoadAndPlay(string filePath) => LoadInternal(filePath, autoPlay: true, startPosition: TimeSpan.Zero);
+
+    public bool LoadPaused(string filePath, TimeSpan startPosition) => LoadInternal(filePath, autoPlay: false, startPosition: startPosition);
+
+    private bool LoadInternal(string filePath, bool autoPlay, TimeSpan startPosition)
     {
         lock (_lock)
         {
@@ -220,7 +224,7 @@ public sealed class AudioPlayerService : IDisposable
 
             if (!File.Exists(filePath))
             {
-                PlaybackError?.Invoke("Файл не найден");
+                if (autoPlay) PlaybackError?.Invoke("Файл не найден");
                 return false;
             }
 
@@ -243,7 +247,12 @@ public sealed class AudioPlayerService : IDisposable
                     sampleProvider = afr;
                 }
 
-                // Ensure stereo or mono float stream works seamlessly with SoundTouch
+                if (startPosition > TimeSpan.Zero && reader.TotalTime.TotalSeconds > 1)
+                {
+                    double clampedSec = Math.Clamp(startPosition.TotalSeconds, 0, Math.Max(0, reader.TotalTime.TotalSeconds - 0.5));
+                    reader.CurrentTime = TimeSpan.FromSeconds(clampedSec);
+                }
+
                 var st = new SoundTouchSampleProvider(sampleProvider);
                 st.SetSpeedAndPitch(_speed, _preservePitch);
 
@@ -269,13 +278,13 @@ public sealed class AudioPlayerService : IDisposable
                 _stProvider = st;
                 _volProvider = vol;
                 _output = output;
-                _output.Play();
+                if (autoPlay) _output.Play();
                 return true;
             }
             catch (Exception ex)
             {
                 DisposeCurrentUnsafe();
-                PlaybackError?.Invoke(ex.Message);
+                if (autoPlay) PlaybackError?.Invoke(ex.Message);
                 return false;
             }
         }

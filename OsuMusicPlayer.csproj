@@ -22,6 +22,8 @@
 
   <ItemGroup>
     <Compile Remove="Program.cs" />
+    <Resource Include="Assets\logo.png" />
+    <Resource Include="app.ico" />
   </ItemGroup>
 
 </Project>
