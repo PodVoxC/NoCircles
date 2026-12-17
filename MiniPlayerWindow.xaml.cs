@@ -28,6 +28,7 @@ public partial class MiniPlayerWindow : Window
     private readonly Action _onPlayPause;
     private readonly Action _onPrev;
     private readonly Action _onNext;
+    private readonly Action _onRepeatOneToggle;
     private readonly Action _onLike;
     private readonly Action<double> _onSeekRatio;
     private readonly Action<double> _onVolumeDelta;
@@ -47,6 +48,7 @@ public partial class MiniPlayerWindow : Window
         Action onPlayPause,
         Action onPrev,
         Action onNext,
+        Action onRepeatOneToggle,
         Action onLike,
         Action<double> onSeekRatio,
         Action<double> onVolumeDelta,
@@ -60,6 +62,7 @@ public partial class MiniPlayerWindow : Window
         _onPlayPause = onPlayPause;
         _onPrev = onPrev;
         _onNext = onNext;
+        _onRepeatOneToggle = onRepeatOneToggle;
         _onLike = onLike;
         _onSeekRatio = onSeekRatio;
         _onVolumeDelta = onVolumeDelta;
@@ -196,6 +199,14 @@ public partial class MiniPlayerWindow : Window
         var muted = (System.Windows.Media.Brush)FindResource("MutedBrush");
         BtnLike.Foreground = liked ? accent : muted;
         PathLike.Fill = liked ? accent : System.Windows.Media.Brushes.Transparent;
+    }
+
+    public void UpdateRepeatOne(bool repeatOne)
+    {
+        var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+        var muted = (System.Windows.Media.Brush)FindResource("MutedBrush");
+        BtnMiniRepeat.Foreground = repeatOne ? accent : muted;
+        BadgeMiniRepeatOne.Visibility = repeatOne ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public void UpdatePlayState(bool isPlaying)
@@ -360,6 +371,7 @@ public partial class MiniPlayerWindow : Window
     private void BtnPlay_Click(object sender, RoutedEventArgs e) => _onPlayPause();
     private void BtnPrev_Click(object sender, RoutedEventArgs e) => _onPrev();
     private void BtnNext_Click(object sender, RoutedEventArgs e) => _onNext();
+    private void BtnRepeat_Click(object sender, RoutedEventArgs e) => _onRepeatOneToggle();
     private void BtnLike_Click(object sender, RoutedEventArgs e) => _onLike();
     private void BtnExpand_Click(object sender, RoutedEventArgs e) => _onExpand();
     private void BtnHide_Click(object sender, RoutedEventArgs e) => _onHideToTray();

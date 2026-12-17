@@ -77,9 +77,13 @@ public partial class MainWindow : Window
     private readonly Random _rng = new();
     private bool _isSeeking;
     private bool _suppressNavSelect;
+    private bool _suppressSortSelect;
+    private bool _suppressSearchSave;
     private bool _suppressSpeedSlider;
     private bool _suppressSettingsSync;
+    private bool _suppressDeactivateMini;
     private bool _queueVisible;
+    private string _prevNonOneRepeatMode = "all";
 
     public MainWindow()
     {
@@ -90,6 +94,8 @@ public partial class MainWindow : Window
         _dataDir = AppSettingsService.ResolveWritableDataDir(appDir);
 
         _settingsSvc = new AppSettingsService(_dataDir);
+        Loc.SetLanguage(_settingsSvc.Settings.Language);
+        _viewTitle = Loc.T("nav_all");
         string osuDir = AppSettingsService.DetectOsuDir(appDir, _settingsSvc.Settings.OsuDir);
         _library = new OsuLibraryService(osuDir, loadImmediately: false);
         _thumbCache = new CoverThumbnailCache(_library);
@@ -100,7 +106,7 @@ public partial class MainWindow : Window
         _audio.TrackEnded += () => Dispatcher.BeginInvoke(() => PlayNext(fromEnded: true));
         _audio.PlaybackError += err => Dispatcher.BeginInvoke(() =>
         {
-            ShowToast($"Ошибка воспроизведения: {err}");
+            ShowToast(Loc.F("toast_play_err", err));
             PlayNext(fromEnded: true);
         });
 
@@ -136,6 +142,8 @@ public partial class MainWindow : Window
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
         SourceInitialized += MainWindow_SourceInitialized;
+        Deactivated += MainWindow_Deactivated;
+        Activated += MainWindow_Activated;
 
         if (App.StartMinimized)
         {
@@ -189,22 +197,35 @@ public partial class MainWindow : Window
         _suppressSpeedSlider = false;
         _audio.SetSpeedAndPitch(s.Speed, s.PreservePitch);
 
+        _suppressSortSelect = true;
         foreach (ComboBoxItem item in CmbSort.Items)
         {
             if (item.Tag?.ToString() == s.SortMode) { CmbSort.SelectedItem = item; break; }
         }
         if (CmbSort.SelectedItem == null) CmbSort.SelectedIndex = 0;
+        _suppressSortSelect = false;
 
         UpdateToggleButtons();
         ApplySidebarVisibility();
         UpdateVolumeUI();
         UpdateSpeedUI();
+        ApplyLanguage();
+
+        // Restore saved search query before library loads (so it filters immediately once ready)
+        if (!string.IsNullOrEmpty(s.LastSearchQuery))
+        {
+            _suppressSearchSave = true;
+            TxtSearch.Text = s.LastSearchQuery;
+            TxtSearchHint.Visibility = Visibility.Collapsed;
+            BtnClearSearch.Visibility = Visibility.Visible;
+            _suppressSearchSave = false;
+        }
 
         // Show window IMMEDIATELY, then scan library asynchronously on a background thread!
-        TxtLibStats.Text = "Сканирую библиотеку...";
-        TxtViewCount.Text = "Загрузка треков...";
+        TxtLibStats.Text = Loc.T("scanning_lib");
+        TxtViewCount.Text = Loc.T("loading_tracks");
         EmptyStatePanel.Visibility = Visibility.Visible;
-        TxtEmptyMsg.Text = "Сканирую библиотеку osu! — подождите пару секунд...";
+        TxtEmptyMsg.Text = Loc.T("scan_wait");
         BtnEmptyPickFolder.Visibility = Visibility.Collapsed;
 
         _ = Task.Run(() => _library.Reload()).ContinueWith(t =>
@@ -217,8 +238,8 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    TxtLibStats.Text = "Ошибка сканирования";
-                    TxtEmptyMsg.Text = "Не удалось просканировать папку — выберите папку osu! вручную";
+                    TxtLibStats.Text = Loc.T("scan_err");
+                    TxtEmptyMsg.Text = Loc.T("scan_err_msg");
                     BtnEmptyPickFolder.Visibility = Visibility.Visible;
                 }
             });
@@ -235,13 +256,13 @@ public partial class MainWindow : Window
             if (info != null)
             {
                 _pendingUpdate = info;
-                BtnUpdate.Content = $"⬇ Обновить до {info.TagName}";
+                BtnUpdate.Content = Loc.F("upd_btn", info.TagName);
                 BtnUpdate.Visibility = Visibility.Visible;
-                ShowToast($"Доступно обновление NoCircles {info.TagName}");
+                ShowToast(Loc.F("upd_avail", info.TagName));
             }
             else if (!silent)
             {
-                ShowToast($"У вас последняя версия NoCircles ({_updater.CurrentVersionString})");
+                ShowToast(Loc.F("upd_latest", _updater.CurrentVersionString));
             }
         });
     }
@@ -252,12 +273,13 @@ public partial class MainWindow : Window
 
         string notes = string.IsNullOrWhiteSpace(_pendingUpdate.ReleaseNotes)
             ? ""
-            : $"\n\nЧто нового:\n{_pendingUpdate.ReleaseNotes}";
-        string sizeMb = _pendingUpdate.SizeBytes > 0 ? $" (~{_pendingUpdate.SizeBytes / 1048576.0:0.0} МБ)" : "";
+            : Loc.F("upd_whatsnew", _pendingUpdate.ReleaseNotes);
+        string mbUnit = Loc.IsEn ? "MB" : "МБ";
+        string sizeMb = _pendingUpdate.SizeBytes > 0 ? $" (~{_pendingUpdate.SizeBytes / 1048576.0:0.0} {mbUnit})" : "";
 
         var answer = System.Windows.MessageBox.Show(
-            $"Обновить NoCircles с {_updater.CurrentVersionString} до {_pendingUpdate.TagName}{sizeMb}?\n\nПриложение автоматически скачает новую версию и перезапустится. Все настройки и плейлисты сохранятся.{notes}",
-            "Обновление NoCircles",
+            Loc.F("upd_confirm", _updater.CurrentVersionString, _pendingUpdate.TagName, sizeMb, notes),
+            Loc.T("upd_title"),
             MessageBoxButton.YesNo,
             MessageBoxImage.Information);
 
@@ -277,8 +299,8 @@ public partial class MainWindow : Window
         {
             _isUpdating = false;
             BtnUpdate.IsEnabled = true;
-            BtnUpdate.Content = $"⬇ Обновить до {_pendingUpdate.TagName}";
-            System.Windows.MessageBox.Show($"Не удалось обновить:\n{err}", "NoCircles", MessageBoxButton.OK, MessageBoxImage.Warning);
+            BtnUpdate.Content = Loc.F("upd_btn", _pendingUpdate.TagName);
+            System.Windows.MessageBox.Show(Loc.F("upd_fail", err ?? ""), "NoCircles", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -294,22 +316,55 @@ public partial class MainWindow : Window
             Visible = true
         };
 
-        var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("Открыть плеер", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
-        menu.Items.Add("Мини-плеер", null, (_, _) => Dispatcher.Invoke(OpenMiniPlayer));
-        menu.Items.Add("Пауза / Воспроизвести", null, (_, _) => Dispatcher.Invoke(TogglePlayPause));
-        menu.Items.Add("Следующий трек", null, (_, _) => Dispatcher.Invoke(() => PlayNext(false)));
-        menu.Items.Add("Проверить обновления", null, (_, _) => Dispatcher.Invoke(() => { RestoreFromTray(); _ = CheckForUpdatesAsync(silent: false); }));
-        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("Выход", null, (_, _) => Dispatcher.Invoke(ExitApp));
-
-        _trayIcon.ContextMenuStrip = menu;
+        RebuildTrayMenu();
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
         _trayIcon.MouseClick += (_, me) =>
         {
             if (me.Button == System.Windows.Forms.MouseButtons.Left)
                 Dispatcher.Invoke(RestoreFromTray);
         };
+    }
+
+    private void RebuildTrayMenu()
+    {
+        if (_trayIcon == null) return;
+        var oldMenu = _trayIcon.ContextMenuStrip;
+        var menu = new System.Windows.Forms.ContextMenuStrip();
+        menu.Items.Add(Loc.T("tray_open"), null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
+        menu.Items.Add(Loc.T("tray_mini"), null, (_, _) => Dispatcher.Invoke(OpenMiniPlayer));
+        menu.Items.Add(Loc.T("tray_playpause"), null, (_, _) => Dispatcher.Invoke(TogglePlayPause));
+        menu.Items.Add(Loc.T("tray_next"), null, (_, _) => Dispatcher.Invoke(() => PlayNext(false)));
+        menu.Items.Add(Loc.T("tray_updates"), null, (_, _) => Dispatcher.Invoke(() => { RestoreFromTray(); _ = CheckForUpdatesAsync(silent: false); }));
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        menu.Items.Add(Loc.T("tray_exit"), null, (_, _) => Dispatcher.Invoke(ExitApp));
+        _trayIcon.ContextMenuStrip = menu;
+        oldMenu?.Dispose();
+    }
+
+    private void MainWindow_Activated(object? sender, EventArgs e)
+    {
+        // Hide floating mini-player automatically when user returns to the main window
+        if (_miniPlayer is { IsVisible: true })
+        {
+            _miniPlayer.Hide();
+        }
+    }
+
+    private void MainWindow_Deactivated(object? sender, EventArgs e)
+    {
+        if (_reallyExiting || _suppressDeactivateMini) return;
+        if (!_settingsSvc.Settings.MiniOnDeactivate) return;
+        if (!IsVisible) return;
+        if (OwnedWindows.Count > 0) return;
+
+        // Defer slightly so if focus moved to an internal popup or modal dialog we don't flash mini-player
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (_reallyExiting || _suppressDeactivateMini || IsActive || !IsVisible) return;
+            if (OwnedWindows.Count > 0) return;
+            if (SpeedPopup.IsOpen) return;
+            ShowMiniPlayerOverlay(hideMainWindow: false);
+        });
     }
 
     private void RestoreFromTray()
@@ -322,7 +377,9 @@ public partial class MainWindow : Window
 
     private void BtnMiniPlayer_Click(object sender, RoutedEventArgs e) => OpenMiniPlayer();
 
-    private void OpenMiniPlayer()
+    private void OpenMiniPlayer() => ShowMiniPlayerOverlay(hideMainWindow: true);
+
+    private void ShowMiniPlayerOverlay(bool hideMainWindow)
     {
         if (_miniPlayer == null)
         {
@@ -330,6 +387,7 @@ public partial class MainWindow : Window
                 onPlayPause: TogglePlayPause,
                 onPrev: PlayPrev,
                 onNext: () => PlayNext(false),
+                onRepeatOneToggle: ToggleRepeatOne,
                 onLike: () => { if (_currentTrack != null) ToggleFavorite(_currentTrack); },
                 onSeekRatio: ratio =>
                 {
@@ -363,19 +421,22 @@ public partial class MainWindow : Window
 
         _miniPlayer.SetAutoFade(_settingsSvc.Settings.MiniPlayerAutoFade);
         SyncMiniPlayerFull();
-        Hide();
-        _miniPlayer.Show();
-        _miniPlayer.Activate();
+        if (hideMainWindow) Hide();
+        if (!_miniPlayer.IsVisible)
+        {
+            _miniPlayer.Show();
+        }
     }
 
     private void SyncMiniPlayerFull()
     {
         if (_miniPlayer == null) return;
         bool uni = _settingsSvc.Settings.UseUnicode;
-        string title = _currentTrack != null ? DisplayTitle(_currentTrack, uni) : "Ничего не играет";
+        string title = _currentTrack != null ? DisplayTitle(_currentTrack, uni) : Loc.T("nothing_playing");
         string artist = _currentTrack != null ? DisplayArtist(_currentTrack, uni) : "NoCircles";
         bool liked = _currentTrack != null && _favSet.Contains(_currentTrack.Key);
         _miniPlayer.UpdateTrack(title, artist, BarCoverImage.Source, liked, _audio.IsPlaying);
+        _miniPlayer.UpdateRepeatOne(_settingsSvc.Settings.RepeatMode == "one");
         _miniPlayer.UpdateVolume(_audio.Volume, _audio.Muted);
         if (_audio.HasTrack)
             _miniPlayer.UpdateProgress(_audio.CurrentTime.TotalSeconds, _audio.TotalTime.TotalSeconds);
@@ -383,15 +444,56 @@ public partial class MainWindow : Window
 
     private void SaveLastPlaybackPosition(bool forceSave)
     {
-        if (_currentTrack == null) return;
-        _settingsSvc.Settings.LastTrackKey = _currentTrack.Key;
-        _settingsSvc.Settings.LastPositionSec = _audio.HasTrack ? Math.Round(_audio.CurrentTime.TotalSeconds, 1) : 0;
+        _settingsSvc.Settings.LastSearchQuery = TxtSearch.Text ?? "";
+        _settingsSvc.Settings.LastViewType = _viewType;
+        _settingsSvc.Settings.LastViewId = _viewId;
+        if (_currentTrack != null)
+        {
+            _settingsSvc.Settings.LastTrackKey = _currentTrack.Key;
+            _settingsSvc.Settings.LastPositionSec = _audio.HasTrack ? Math.Round(_audio.CurrentTime.TotalSeconds, 1) : 0;
+        }
         if (forceSave) _settingsSvc.Save();
+    }
+
+    private void SaveSessionQueue()
+    {
+        const int MaxSavedPlayOrder = 2000;
+        var state = new SessionQueueState
+        {
+            ManualQueueKeys = _manualQueue.Select(r => r.Track.Key).ToList()
+        };
+
+        int total = _playOrder.Count;
+        if (total > 0)
+        {
+            if (total <= MaxSavedPlayOrder)
+            {
+                state.PlayOrderKeys = new List<string>(total);
+                for (int i = 0; i < total; i++) state.PlayOrderKeys.Add(_playOrder[i].Key);
+                state.PlayOrderIndex = _playOrderIndex;
+            }
+            else
+            {
+                int cur = _playOrderIndex >= 0 && _playOrderIndex < total ? _playOrderIndex : 0;
+                int before = Math.Min(100, cur);
+                int start = cur - before;
+                state.PlayOrderKeys = new List<string>(MaxSavedPlayOrder);
+                for (int i = 0; i < MaxSavedPlayOrder; i++)
+                {
+                    int idx = (start + i) % total;
+                    state.PlayOrderKeys.Add(_playOrder[idx].Key);
+                }
+                state.PlayOrderIndex = _playOrderIndex >= 0 ? before : -1;
+            }
+        }
+
+        _settingsSvc.SaveQueueState(state);
     }
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         SaveLastPlaybackPosition(forceSave: true);
+        SaveSessionQueue();
         if (!_reallyExiting)
         {
             e.Cancel = true;
@@ -404,6 +506,7 @@ public partial class MainWindow : Window
     private void ExitApp()
     {
         SaveLastPlaybackPosition(forceSave: true);
+        SaveSessionQueue();
         _reallyExiting = true;
         CleanupResources();
         System.Windows.Application.Current.Shutdown();
@@ -443,8 +546,9 @@ public partial class MainWindow : Window
         foreach (var t in _allTracks)
             _trackByKey[t.Key] = t;
 
-        TxtLibStats.Text = $"{_allTracks.Count:N0} треков";
+        TxtLibStats.Text = Loc.TracksCount(_allTracks.Count);
         SyncFavSet();
+        if (!_restoredLastSession) RestoreSavedViewSelection(snap);
         RebuildSidebar();
         RebuildFilteredList();
         TryRestoreLastSessionTrack();
@@ -454,30 +558,133 @@ public partial class MainWindow : Window
         GC.Collect(2, GCCollectionMode.Aggressive, true, true);
     }
 
+    private void RestoreSavedViewSelection(LibrarySnapshot snap)
+    {
+        var s = _settingsSvc.Settings;
+        string vt = s.LastViewType ?? "all";
+        string vid = s.LastViewId ?? "";
+
+        if (vt == "favorites")
+        {
+            _viewType = "favorites";
+            _viewId = "";
+            _viewTitle = Loc.T("nav_favorites");
+        }
+        else if (vt == "recent")
+        {
+            _viewType = "recent";
+            _viewId = "";
+            _viewTitle = Loc.T("nav_recent");
+        }
+        else if (vt == "playlist")
+        {
+            var pl = _userData.GetState().Playlists.FirstOrDefault(p => p.Id == vid);
+            if (pl != null)
+            {
+                _viewType = "playlist";
+                _viewId = pl.Id;
+                _viewTitle = pl.Name;
+                return;
+            }
+            _viewType = "all";
+            _viewId = "";
+            _viewTitle = Loc.T("nav_all");
+        }
+        else if (vt == "collection" && int.TryParse(vid, out int cid))
+        {
+            var col = snap.Collections.FirstOrDefault(c => c.Id == cid);
+            if (col != null)
+            {
+                _viewType = "collection";
+                _viewId = vid;
+                _viewTitle = col.Name;
+                return;
+            }
+            _viewType = "all";
+            _viewId = "";
+            _viewTitle = Loc.T("nav_all");
+        }
+        else
+        {
+            _viewType = "all";
+            _viewId = "";
+            _viewTitle = Loc.T("nav_all");
+        }
+    }
+
     private void TryRestoreLastSessionTrack()
     {
         if (_restoredLastSession || _currentTrack != null) return;
         _restoredLastSession = true;
 
         var s = _settingsSvc.Settings;
-        if (string.IsNullOrWhiteSpace(s.LastTrackKey)) return;
-        if (!_trackByKey.TryGetValue(s.LastTrackKey, out var track)) return;
+        bool uni = s.UseUnicode;
 
-        var startPos = TimeSpan.FromSeconds(Math.Max(0, s.LastPositionSec));
-        if (!_audio.LoadPaused(_library.GetAudioPath(track), startPos)) return;
+        // 1. Restore saved queue (manual +Q items and playOrder, e.g. from search or shuffle)
+        var qState = _settingsSvc.LoadQueueState();
+        _manualQueue.Clear();
+        if (qState.ManualQueueKeys is { Count: > 0 })
+        {
+            int num = 1;
+            foreach (var key in qState.ManualQueueKeys)
+            {
+                if (_trackByKey.TryGetValue(key, out var t))
+                    _manualQueue.Add(new TrackRowItem(t, num++, uni, _favSet.Contains(t.Key), false));
+            }
+        }
 
-        _currentTrack = track;
-        _playContext = new List<TrackDto>(_filteredTracks);
-        RebuildPlayOrder(track);
-        UpdateNowPlayingUI();
-        UpdatePlayingRowHighlights();
+        int restoredIdx = -1;
+        var restoredOrder = new List<TrackDto>();
+        if (qState.PlayOrderKeys is { Count: > 0 })
+        {
+            for (int i = 0; i < qState.PlayOrderKeys.Count; i++)
+            {
+                if (_trackByKey.TryGetValue(qState.PlayOrderKeys[i], out var t))
+                {
+                    if (i == qState.PlayOrderIndex) restoredIdx = restoredOrder.Count;
+                    restoredOrder.Add(t);
+                }
+            }
+        }
 
-        double curSec = _audio.CurrentTime.TotalSeconds;
-        double totSec = _audio.TotalTime.TotalSeconds;
-        TxtTimeCurrent.Text = TrackRowItem.FormatTime(curSec);
-        TxtTimeTotal.Text = TrackRowItem.FormatTime(totSec);
-        if (totSec > 0) SeekSlider.Value = Math.Clamp((curSec / totSec) * 1000.0, 0, 1000);
-        SyncMiniPlayerFull();
+        if (restoredOrder.Count > 0)
+        {
+            _playOrder = restoredOrder;
+            _playOrderIndex = restoredIdx;
+            _playContext = new List<TrackDto>(_playOrder);
+        }
+
+        // 2. Restore last track & exact playback position (paused)
+        if (!string.IsNullOrWhiteSpace(s.LastTrackKey) && _trackByKey.TryGetValue(s.LastTrackKey, out var track))
+        {
+            var startPos = TimeSpan.FromSeconds(Math.Max(0, s.LastPositionSec));
+            if (_audio.LoadPaused(_library.GetAudioPath(track), startPos))
+            {
+                _currentTrack = track;
+                if (_playOrder.Count == 0)
+                {
+                    _playContext = new List<TrackDto>(_filteredTracks);
+                    RebuildPlayOrder(track, saveQueue: false);
+                }
+                else if (_playOrderIndex < 0 || _playOrderIndex >= _playOrder.Count || _playOrder[_playOrderIndex].Id != track.Id)
+                {
+                    int found = _playOrder.FindIndex(t => t.Id == track.Id);
+                    if (found >= 0) _playOrderIndex = found;
+                }
+
+                UpdateNowPlayingUI();
+                UpdatePlayingRowHighlights();
+
+                double curSec = _audio.CurrentTime.TotalSeconds;
+                double totSec = _audio.TotalTime.TotalSeconds;
+                TxtTimeCurrent.Text = TrackRowItem.FormatTime(curSec);
+                TxtTimeTotal.Text = TrackRowItem.FormatTime(totSec);
+                if (totSec > 0) SeekSlider.Value = Math.Clamp((curSec / totSec) * 1000.0, 0, 1000);
+                SyncMiniPlayerFull();
+            }
+        }
+
+        RefreshUpNextQueue();
     }
 
     private void SyncFavSet()
@@ -495,9 +702,9 @@ public partial class MainWindow : Window
 
         var mainItems = new List<SidebarNavItem>
         {
-            new() { Type = "all", Id = "", Icon = "♫", Title = "Все треки", Count = _allTracks.Count },
-            new() { Type = "favorites", Id = "", Icon = "♥", Title = "Избранное", Count = ud.Favorites.Count },
-            new() { Type = "recent", Id = "", Icon = "◷", Title = "Недавние", Count = ud.Recent.Count }
+            new() { Type = "all", Id = "", Icon = "♫", Title = Loc.T("nav_all"), Count = _allTracks.Count },
+            new() { Type = "favorites", Id = "", Icon = "♥", Title = Loc.T("nav_favorites"), Count = ud.Favorites.Count },
+            new() { Type = "recent", Id = "", Icon = "◷", Title = Loc.T("nav_recent"), Count = ud.Recent.Count }
         };
         NavMainList.ItemsSource = mainItems;
 
@@ -592,6 +799,9 @@ public partial class MainWindow : Window
         _viewId = item.Id;
         _viewTitle = item.Title;
         TxtViewTitle.Text = _viewTitle;
+        _settingsSvc.Settings.LastViewType = _viewType;
+        _settingsSvc.Settings.LastViewId = _viewId;
+        _settingsSvc.Save();
         RebuildFilteredList();
     }
 
@@ -698,22 +908,27 @@ public partial class MainWindow : Window
 
         TrackListView.ItemsSource = _displayedRows;
         string rawSearch = TxtSearch.Text ?? "";
+        if (!_suppressSearchSave && _restoredLastSession && _settingsSvc.Settings.LastSearchQuery != rawSearch)
+        {
+            _settingsSvc.Settings.LastSearchQuery = rawSearch;
+            _settingsSvc.Save();
+        }
         if (q.StartsWith("artist:", StringComparison.OrdinalIgnoreCase) && rawSearch.Trim().Length > 7)
             TxtViewTitle.Text = rawSearch.Trim()[7..].Trim();
         else
             TxtViewTitle.Text = _viewTitle;
-        TxtViewCount.Text = $"{_filteredTracks.Count:N0} треков";
+        TxtViewCount.Text = Loc.TracksCount(_filteredTracks.Count);
 
         bool empty = _filteredTracks.Count == 0;
         EmptyStatePanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         if (empty && _allTracks.Count == 0)
         {
-            TxtEmptyMsg.Text = "Папка osu! не найдена автоматически — укажите её вручную";
+            TxtEmptyMsg.Text = Loc.T("empty_no_osu");
             BtnEmptyPickFolder.Visibility = Visibility.Visible;
         }
         else
         {
-            TxtEmptyMsg.Text = "Ничего не найдено";
+            TxtEmptyMsg.Text = Loc.T("empty_not_found");
             BtnEmptyPickFolder.Visibility = Visibility.Collapsed;
         }
     }
@@ -731,7 +946,7 @@ public partial class MainWindow : Window
         (uni && !string.IsNullOrWhiteSpace(t.ArtistUnicode)) ? t.ArtistUnicode : t.Artist;
 
         // --- Queue & Play Order Generation ---
-    private void RebuildPlayOrder(TrackDto? anchorTrack)
+    private void RebuildPlayOrder(TrackDto? anchorTrack, bool saveQueue = true)
     {
         var source = _playContext.Count > 0 ? _playContext : _filteredTracks;
         _playOrder = new List<TrackDto>(source);
@@ -740,6 +955,7 @@ public partial class MainWindow : Window
         {
             _playOrderIndex = -1;
             RefreshUpNextQueue();
+            if (saveQueue) SaveSessionQueue();
             return;
         }
 
@@ -772,13 +988,14 @@ public partial class MainWindow : Window
         }
 
         RefreshUpNextQueue();
+        if (saveQueue) SaveSessionQueue();
     }
 
     private void RefreshUpNextQueue()
     {
         ManualQueueSection.Visibility = _manualQueue.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         bool shuf = _settingsSvc.Settings.Shuffle;
-        TxtUpNextHeader.Text = shuf ? "ДАЛЕЕ (СЛУЧАЙНАЯ ОЧЕРЕДЬ)" : "ДАЛЕЕ ПО СПИСКУ";
+        TxtUpNextHeader.Text = shuf ? Loc.T("queue_next_shuffle") : Loc.T("queue_next_list");
 
         _upNextEntries.Clear();
         var items = new List<TrackRowItem>(50);
@@ -831,6 +1048,7 @@ public partial class MainWindow : Window
         UpdatePlayingRowHighlights();
         RefreshUpNextQueue();
         SaveLastPlaybackPosition(forceSave: true);
+        SaveSessionQueue();
 
         _userData.RecordRecent(track.Key);
         RebuildSidebar();
@@ -858,8 +1076,8 @@ public partial class MainWindow : Window
         TxtNpArtist.Text = artist;
 
         var extras = new List<string>();
-        if (!string.IsNullOrWhiteSpace(_currentTrack.Source)) extras.Add($"Источник: {_currentTrack.Source}");
-        if (!string.IsNullOrWhiteSpace(_currentTrack.Creator)) extras.Add($"Маппер: {_currentTrack.Creator}");
+        if (!string.IsNullOrWhiteSpace(_currentTrack.Source)) extras.Add($"{Loc.T("source_lbl")}: {_currentTrack.Source}");
+        if (!string.IsNullOrWhiteSpace(_currentTrack.Creator)) extras.Add($"{Loc.T("mapper_lbl")}: {_currentTrack.Creator}");
         if (_currentTrack.Bpm > 0) extras.Add($"{_currentTrack.Bpm} BPM");
         TxtNpExtra.Text = string.Join(" · ", extras);
         BtnNpOsuLink.Visibility = _currentTrack.SetId > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1087,8 +1305,8 @@ public partial class MainWindow : Window
         if (_playContext.Count == 0) _playContext = new List<TrackDto>(_filteredTracks);
         RebuildPlayOrder(_currentTrack);
         ShowToast(_settingsSvc.Settings.Shuffle
-            ? $"Случайная очередь сгенерирована ({_playOrder.Count:N0} треков)"
-            : "Случайный порядок выключен");
+            ? Loc.F("toast_shuffle_on", Loc.TracksCount(_playOrder.Count))
+            : Loc.T("toast_shuffle_off"));
     }
 
     private void BtnShufflePlay_Click(object sender, RoutedEventArgs e)
@@ -1101,7 +1319,7 @@ public partial class MainWindow : Window
         RebuildPlayOrder(null);
         _playOrderIndex = 0;
         PlayTrack(_playOrder[0]);
-        ShowToast($"Случайная очередь сгенерирована ({_playOrder.Count:N0} треков)");
+        ShowToast(Loc.F("toast_shuffle_on", Loc.TracksCount(_playOrder.Count)));
     }
 
     private void BtnReshuffleQueue_Click(object sender, RoutedEventArgs e)
@@ -1111,7 +1329,23 @@ public partial class MainWindow : Window
         UpdateToggleButtons();
         if (_playContext.Count == 0) _playContext = new List<TrackDto>(_filteredTracks);
         RebuildPlayOrder(_currentTrack);
-        ShowToast("Очередь перемешана заново");
+        ShowToast(Loc.T("toast_reshuffled"));
+    }
+
+    private void ToggleRepeatOne()
+    {
+        if (_settingsSvc.Settings.RepeatMode == "one")
+        {
+            _settingsSvc.Settings.RepeatMode = _prevNonOneRepeatMode;
+        }
+        else
+        {
+            _prevNonOneRepeatMode = _settingsSvc.Settings.RepeatMode;
+            _settingsSvc.Settings.RepeatMode = "one";
+        }
+        _settingsSvc.Save();
+        UpdateToggleButtons();
+        RefreshUpNextQueue();
     }
 
     private void BtnRepeat_Click(object sender, RoutedEventArgs e)
@@ -1122,6 +1356,8 @@ public partial class MainWindow : Window
             "one" => "off",
             _ => "all"
         };
+        if (_settingsSvc.Settings.RepeatMode != "one")
+            _prevNonOneRepeatMode = _settingsSvc.Settings.RepeatMode;
         _settingsSvc.Save();
         UpdateToggleButtons();
         RefreshUpNextQueue();
@@ -1138,6 +1374,7 @@ public partial class MainWindow : Window
         BadgeRepeatOne.Visibility = s.RepeatMode == "one" ? Visibility.Visible : Visibility.Collapsed;
         BtnRepeat.ToolTip = s.RepeatMode == "one" ? "Повтор одного трека" : s.RepeatMode == "all" ? "Повтор списка" : "Повтор выключен";
         BtnUnicode.Foreground = s.UseUnicode ? accent : muted;
+        _miniPlayer?.UpdateRepeatOne(s.RepeatMode == "one");
     }
 
     private static void SetSliderFromMouse(Slider slider, System.Windows.Input.MouseEventArgs e)
@@ -1338,7 +1575,7 @@ public partial class MainWindow : Window
         if (_viewType == "favorites") RebuildFilteredList();
         RebuildSidebar();
 
-        ShowToast(added ? "Добавлено в избранное" : "Убрано из избранного");
+        ShowToast(added ? Loc.T("toast_fav_add") : Loc.T("toast_fav_rem"));
     }
 
     private void UpdateBarLikeUI()
@@ -1368,7 +1605,8 @@ public partial class MainWindow : Window
         {
             _manualQueue.Add(row);
             RefreshUpNextQueue();
-            ShowToast($"В очереди: {row.DisplayTitle}");
+            SaveSessionQueue();
+            ShowToast(Loc.F("toast_queued", row.DisplayTitle));
         }
     }
 
@@ -1392,7 +1630,7 @@ public partial class MainWindow : Window
         {
             _viewType = "all";
             _viewId = "";
-            _viewTitle = "Все треки";
+            _viewTitle = Loc.T("nav_all");
             TxtViewTitle.Text = _viewTitle;
             RebuildSidebar();
         }
@@ -1444,7 +1682,7 @@ public partial class MainWindow : Window
         var track = row.Track;
         var menu = new System.Windows.Controls.ContextMenu();
 
-        var miPlay = new System.Windows.Controls.MenuItem { Header = "▶  Воспроизвести" };
+        var miPlay = new System.Windows.Controls.MenuItem { Header = Loc.T("ctx_play") };
         miPlay.Click += (_, _) =>
         {
             _playContext = new List<TrackDto>(_filteredTracks);
@@ -1453,17 +1691,18 @@ public partial class MainWindow : Window
         };
         menu.Items.Add(miPlay);
 
-        var miQueue = new System.Windows.Controls.MenuItem { Header = "+Q  Добавить в очередь" };
+        var miQueue = new System.Windows.Controls.MenuItem { Header = Loc.T("ctx_queue") };
         miQueue.Click += (_, _) =>
         {
             _manualQueue.Add(row);
             RefreshUpNextQueue();
-            ShowToast($"В очереди: {row.DisplayTitle}");
+            SaveSessionQueue();
+            ShowToast(Loc.F("toast_queued", row.DisplayTitle));
         };
         menu.Items.Add(miQueue);
 
         bool liked = _favSet.Contains(track.Key);
-        var miLike = new System.Windows.Controls.MenuItem { Header = liked ? "♥  Убрать из избранного" : "♡  В избранное" };
+        var miLike = new System.Windows.Controls.MenuItem { Header = liked ? Loc.T("ctx_like_rem") : Loc.T("ctx_like_add") };
         miLike.Click += (_, _) => ToggleFavorite(track);
         menu.Items.Add(miLike);
 
@@ -1478,7 +1717,7 @@ public partial class MainWindow : Window
                 var plRef = pl;
                 var miPl = new System.Windows.Controls.MenuItem
                 {
-                    Header = inPl ? $"✓  В плейлисте «{pl.Name}» (убрать)" : $"+  В плейлист «{pl.Name}»"
+                    Header = inPl ? Loc.F("ctx_in_pl", pl.Name) : Loc.F("ctx_add_pl", pl.Name)
                 };
                 miPl.Click += (_, _) =>
                 {
@@ -1486,12 +1725,12 @@ public partial class MainWindow : Window
                     {
                         _userData.RemoveFromPlaylist(plRef.Id, track.Key);
                         if (_viewType == "playlist" && _viewId == plRef.Id) RebuildFilteredList();
-                        ShowToast($"Убрано из «{plRef.Name}»");
+                        ShowToast(Loc.F("toast_pl_removed", plRef.Name));
                     }
                     else
                     {
                         _userData.AddToPlaylist(plRef.Id, track.Key);
-                        ShowToast($"Добавлено в «{plRef.Name}»");
+                        ShowToast(Loc.F("toast_pl_added", plRef.Name));
                     }
                     RebuildSidebar();
                 };
@@ -1499,24 +1738,24 @@ public partial class MainWindow : Window
             }
         }
 
-        var miNewPl = new System.Windows.Controls.MenuItem { Header = "+  Создать новый плейлист..." };
+        var miNewPl = new System.Windows.Controls.MenuItem { Header = Loc.T("ctx_new_pl") };
         miNewPl.Click += (_, _) =>
         {
-            string? name = PromptText("Новый плейлист", "Название плейлиста:");
+            string? name = PromptText(Loc.T("dlg_new_pl"), Loc.T("dlg_new_pl_prompt"));
             if (string.IsNullOrWhiteSpace(name)) return;
             var created = _userData.CreatePlaylist(name);
             _userData.AddToPlaylist(created.Id, track.Key);
             RebuildSidebar();
-            ShowToast($"Добавлено в «{created.Name}»");
+            ShowToast(Loc.F("toast_pl_added", created.Name));
         };
         menu.Items.Add(miNewPl);
 
         menu.Items.Add(new Separator());
-        var miArtist = new System.Windows.Controls.MenuItem { Header = $"Все треки «{row.DisplayArtist}»" };
+        var miArtist = new System.Windows.Controls.MenuItem { Header = Loc.F("ctx_artist_tracks", row.DisplayArtist) };
         miArtist.Click += (_, _) => SearchByArtist(row.DisplayArtist);
         menu.Items.Add(miArtist);
 
-        var miFolder = new System.Windows.Controls.MenuItem { Header = "Открыть папку трека" };
+        var miFolder = new System.Windows.Controls.MenuItem { Header = Loc.T("ctx_open_folder") };
         miFolder.Click += (_, _) => OpenTrackFolder(track);
         menu.Items.Add(miFolder);
 
@@ -1534,25 +1773,25 @@ public partial class MainWindow : Window
 
     private void BtnNewPlaylist_Click(object sender, RoutedEventArgs e)
     {
-        string? name = PromptText("Новый плейлист", "Введите название плейлиста:");
+        string? name = PromptText(Loc.T("dlg_new_pl"), Loc.T("dlg_new_pl_prompt"));
         if (string.IsNullOrWhiteSpace(name)) return;
         var pl = _userData.CreatePlaylist(name);
         RebuildSidebar();
-        ShowToast($"Плейлист «{pl.Name}» создан");
+        ShowToast(Loc.F("toast_pl_created", pl.Name));
     }
 
     private void BtnDeletePlaylist_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (sender is not FrameworkElement fe || fe.Tag is not string id) return;
-        if (System.Windows.MessageBox.Show("Удалить этот плейлист?", "NoCircles", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (System.Windows.MessageBox.Show(Loc.T("dlg_del_pl"), "NoCircles", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
         _userData.DeletePlaylist(id);
         if (_viewType == "playlist" && _viewId == id)
         {
             _viewType = "all";
             _viewId = "";
-            _viewTitle = "Все треки";
+            _viewTitle = Loc.T("nav_all");
             TxtViewTitle.Text = _viewTitle;
         }
         RebuildSidebar();
@@ -1570,12 +1809,12 @@ public partial class MainWindow : Window
         var playlists = _userData.GetState().Playlists;
         if (playlists.Count == 0)
         {
-            string? name = PromptText("Создать плейлист", $"Плейлистов пока нет. Создать новый и добавить «{displayTitle}»?");
+            string? name = PromptText(Loc.T("dlg_new_pl"), Loc.F("dlg_create_pl_first", displayTitle));
             if (string.IsNullOrWhiteSpace(name)) return;
             var created = _userData.CreatePlaylist(name);
             _userData.AddToPlaylist(created.Id, track.Key);
             RebuildSidebar();
-            ShowToast($"Добавлено в «{created.Name}»");
+            ShowToast(Loc.F("toast_pl_added", created.Name));
             return;
         }
 
@@ -1591,7 +1830,7 @@ public partial class MainWindow : Window
             bool inPl = pl.TrackKeys.Any(k => k.Equals(track.Key, StringComparison.OrdinalIgnoreCase));
             var mi = new System.Windows.Controls.MenuItem
             {
-                Header = inPl ? $"✓  {pl.Name} ({pl.TrackKeys.Count}) — убрать" : $"+  {pl.Name} ({pl.TrackKeys.Count})"
+                Header = inPl ? Loc.F("ctx_pl_item_in", pl.Name, pl.TrackKeys.Count) : $"+  {pl.Name} ({pl.TrackKeys.Count})"
             };
             var plRef = pl;
             mi.Click += (_, _) =>
@@ -1600,27 +1839,27 @@ public partial class MainWindow : Window
                 {
                     _userData.RemoveFromPlaylist(plRef.Id, track.Key);
                     if (_viewType == "playlist" && _viewId == plRef.Id) RebuildFilteredList();
-                    ShowToast($"Убрано из «{plRef.Name}»");
+                    ShowToast(Loc.F("toast_pl_removed", plRef.Name));
                 }
                 else
                 {
                     _userData.AddToPlaylist(plRef.Id, track.Key);
-                    ShowToast($"Добавлено в «{plRef.Name}»");
+                    ShowToast(Loc.F("toast_pl_added", plRef.Name));
                 }
                 RebuildSidebar();
             };
             menu.Items.Add(mi);
         }
         menu.Items.Add(new Separator());
-        var createMi = new System.Windows.Controls.MenuItem { Header = "+  Создать новый плейлист..." };
+        var createMi = new System.Windows.Controls.MenuItem { Header = Loc.T("ctx_new_pl") };
         createMi.Click += (_, _) =>
         {
-            string? name = PromptText("Новый плейлист", "Название плейлиста:");
+            string? name = PromptText(Loc.T("dlg_new_pl"), Loc.T("dlg_new_pl_prompt"));
             if (string.IsNullOrWhiteSpace(name)) return;
             var created = _userData.CreatePlaylist(name);
             _userData.AddToPlaylist(created.Id, track.Key);
             RebuildSidebar();
-            ShowToast($"Добавлено в «{created.Name}»");
+            ShowToast(Loc.F("toast_pl_added", created.Name));
         };
         menu.Items.Add(createMi);
         menu.IsOpen = true;
@@ -1648,6 +1887,7 @@ public partial class MainWindow : Window
     {
         _manualQueue.Clear();
         RefreshUpNextQueue();
+        SaveSessionQueue();
     }
 
     private void QueueRemove_Click(object sender, RoutedEventArgs e)
@@ -1656,6 +1896,7 @@ public partial class MainWindow : Window
         {
             _manualQueue.Remove(row);
             RefreshUpNextQueue();
+            SaveSessionQueue();
         }
     }
 
@@ -1707,6 +1948,7 @@ public partial class MainWindow : Window
         bool hasText = !string.IsNullOrEmpty(TxtSearch.Text);
         TxtSearchHint.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
         BtnClearSearch.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+        if (_suppressSearchSave) return;
         _searchDebounce.Stop();
         _searchDebounce.Start();
     }
@@ -1715,7 +1957,7 @@ public partial class MainWindow : Window
 
     private void CmbSort_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!IsLoaded) return;
+        if (!IsLoaded || _suppressSortSelect) return;
         if (CmbSort.SelectedItem is not ComboBoxItem item || item.Tag is not string mode) return;
         _settingsSvc.Settings.SortMode = mode;
         _settingsSvc.Save();
@@ -1746,13 +1988,19 @@ public partial class MainWindow : Window
     private void OpenSettingsOverlay()
     {
         _suppressSettingsSync = true;
+        string curLang = string.Equals(_settingsSvc.Settings.Language, "en", StringComparison.OrdinalIgnoreCase) ? "en" : "ru";
+        foreach (ComboBoxItem item in CmbSetLanguage.Items)
+        {
+            if (item.Tag?.ToString() == curLang) { CmbSetLanguage.SelectedItem = item; break; }
+        }
         ChkSetListCovers.IsChecked = _settingsSvc.Settings.ShowListCovers;
         ChkSetUnicode.IsChecked = _settingsSvc.Settings.UseUnicode;
         ChkSetMiniFade.IsChecked = _settingsSvc.Settings.MiniPlayerAutoFade;
+        ChkSetMiniOnDeactivate.IsChecked = _settingsSvc.Settings.MiniOnDeactivate;
         ChkSetAutoStart.IsChecked = AppSettingsService.IsAutoStartEnabled();
         TxtSettingsOsuDir.Text = _library.OsuDir;
         TxtSettingsVersion.Text = $"NoCircles {_updater.CurrentVersionString}";
-        TxtSettingsSub.Text = $"Версия {_updater.CurrentVersionString} · настройки сохраняются автоматически";
+        TxtSettingsSub.Text = Loc.F("settings_sub", _updater.CurrentVersionString);
         _suppressSettingsSync = false;
 
         SettingsOverlay.Opacity = 0;
@@ -1764,6 +2012,110 @@ public partial class MainWindow : Window
             Duration = TimeSpan.FromMilliseconds(150),
             EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
         });
+    }
+
+    private void CmbSetLanguage_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressSettingsSync || !IsLoaded) return;
+        if (CmbSetLanguage.SelectedItem is not ComboBoxItem item || item.Tag is not string lang) return;
+        if (string.Equals(_settingsSvc.Settings.Language, lang, StringComparison.OrdinalIgnoreCase)) return;
+
+        _settingsSvc.Settings.Language = lang;
+        _settingsSvc.Save();
+        Loc.SetLanguage(lang);
+        ApplyLanguage();
+    }
+
+    private void ApplyLanguage()
+    {
+        // Sidebar & Topbar
+        LblSecLibrary.Text = Loc.T("sec_library");
+        LblSecPlaylists.Text = Loc.T("sec_playlists");
+        LblSecCollections.Text = Loc.T("sec_collections");
+        TxtSearchHint.Text = Loc.T("search_hint");
+
+        _suppressSortSelect = true;
+        SortItemAdded.Content = Loc.T("sort_added");
+        SortItemTitle.Content = Loc.T("sort_title");
+        SortItemArtist.Content = Loc.T("sort_artist");
+        SortItemDuration.Content = Loc.T("sort_duration");
+        SortItemBpm.Content = Loc.T("sort_bpm");
+        SortItemRandom.Content = Loc.T("sort_random");
+        int sortIdx = CmbSort.SelectedIndex;
+        CmbSort.SelectedIndex = -1;
+        CmbSort.SelectedIndex = sortIdx >= 0 ? sortIdx : 0;
+        _suppressSortSelect = false;
+
+        BtnShufflePlay.Content = Loc.T("btn_shuffle");
+        LblColTrack.Text = Loc.T("col_track");
+        LblColSource.Text = Loc.T("col_source");
+        LblColTime.Text = Loc.T("col_time");
+        BtnEmptyPickFolder.Content = Loc.T("btn_pick_osu");
+
+        // Cover overlay, Queue & Speed popup
+        BtnNpOsuLink.Content = Loc.T("btn_osu_link");
+        BtnNpFolder.Content = Loc.T("btn_track_folder");
+        LblQueueTitle.Text = Loc.T("queue_title");
+        BtnQueueClear.Content = Loc.T("queue_clear");
+        LblQueueManual.Text = Loc.T("queue_manual");
+        LblSpeedTitle.Text = Loc.T("speed_title");
+        LblSpeedPitch.Text = Loc.T("speed_pitch");
+
+        // Settings overlay
+        LblSettingsTitle.Text = Loc.T("settings_title");
+        TxtSettingsSub.Text = Loc.F("settings_sub", _updater.CurrentVersionString);
+        LblSetSecUi.Text = Loc.T("set_sec_ui");
+        LblSetLang.Text = Loc.T("set_lang");
+        LblSetLangSub.Text = Loc.T("set_lang_sub");
+        LblSetCovers.Text = Loc.T("set_covers");
+        LblSetCoversSub.Text = Loc.T("set_covers_sub");
+        LblSetUnicode.Text = Loc.T("set_unicode");
+        LblSetUnicodeSub.Text = Loc.T("set_unicode_sub");
+        LblSetMiniFade.Text = Loc.T("set_minifade");
+        LblSetMiniFadeSub.Text = Loc.T("set_minifade_sub");
+        LblSetMiniDeact.Text = Loc.T("set_minideact");
+        LblSetMiniDeactSub.Text = Loc.T("set_minideact_sub");
+        LblSetSecSys.Text = Loc.T("set_sec_sys");
+        LblSetAutoStart.Text = Loc.T("set_autostart");
+        LblSetAutoStartSub.Text = Loc.T("set_autostart_sub");
+        LblSetFolder.Text = Loc.T("set_folder");
+        BtnSetPickFolder.Content = Loc.T("set_change");
+        LblSetSecAbout.Text = Loc.T("set_sec_about");
+        BtnSetCheckUpdates.Content = Loc.T("set_updates");
+
+        // Dynamic built-in view title
+        if (_viewType == "all") _viewTitle = Loc.T("nav_all");
+        else if (_viewType == "favorites") _viewTitle = Loc.T("nav_favorites");
+        else if (_viewType == "recent") _viewTitle = Loc.T("nav_recent");
+
+        if (_pendingUpdate != null && !_isUpdating)
+            BtnUpdate.Content = Loc.F("upd_btn", _pendingUpdate.TagName);
+
+        if (_currentTrack == null)
+        {
+            TxtBarTitle.Text = Loc.T("nothing_playing");
+            TxtBarArtist.Text = Loc.T("dblclick_hint");
+            TxtNpTitle.Text = Loc.T("nothing_playing");
+            TxtNpArtist.Text = Loc.T("select_track");
+        }
+        else
+        {
+            UpdateNowPlayingUI();
+        }
+
+        RebuildTrayMenu();
+        if (_allTracks.Count > 0)
+        {
+            TxtLibStats.Text = Loc.TracksCount(_allTracks.Count);
+            RebuildSidebar();
+            RebuildFilteredList();
+        }
+        else
+        {
+            TxtViewTitle.Text = _viewTitle;
+        }
+        RefreshUpNextQueue();
+        SyncMiniPlayerFull();
     }
 
     private void CloseSettingsOverlay()
@@ -1792,6 +2144,7 @@ public partial class MainWindow : Window
         bool newCovers = ChkSetListCovers.IsChecked == true;
         bool newUnicode = ChkSetUnicode.IsChecked == true;
         bool newMiniFade = ChkSetMiniFade.IsChecked == true;
+        bool newMiniDeact = ChkSetMiniOnDeactivate.IsChecked == true;
 
         bool coversChanged = _settingsSvc.Settings.ShowListCovers != newCovers;
         bool uniChanged = _settingsSvc.Settings.UseUnicode != newUnicode;
@@ -1800,6 +2153,7 @@ public partial class MainWindow : Window
         _settingsSvc.Settings.ShowListCovers = newCovers;
         _settingsSvc.Settings.UseUnicode = newUnicode;
         _settingsSvc.Settings.MiniPlayerAutoFade = newMiniFade;
+        _settingsSvc.Settings.MiniOnDeactivate = newMiniDeact;
         _settingsSvc.Save();
 
         if (coversChanged)
@@ -1825,7 +2179,7 @@ public partial class MainWindow : Window
         if (_suppressSettingsSync) return;
         bool val = ChkSetAutoStart.IsChecked == true;
         AppSettingsService.SetAutoStart(val);
-        ShowToast(val ? "Автозапуск с Windows включён" : "Автозапуск с Windows выключен");
+        ShowToast(val ? Loc.T("toast_autostart_on") : Loc.T("toast_autostart_off"));
     }
 
     private void BtnSettingsPickFolder_Click(object sender, RoutedEventArgs e)
@@ -1848,32 +2202,35 @@ public partial class MainWindow : Window
 
     private async void BtnRescan_Click(object sender, RoutedEventArgs e)
     {
-        TxtLibStats.Text = "Обновляю...";
+        TxtLibStats.Text = Loc.T("updating");
         _thumbCache.Clear();
         var snap = await Task.Run(() => _library.Reload());
         ApplySnapshot(snap);
-        ShowToast($"Обновлено: {snap.TotalTracks:N0} треков");
+        ShowToast(Loc.F("toast_rescan_done", Loc.TracksCount(snap.TotalTracks)));
     }
 
     private async void BtnPickFolder_Click(object sender, RoutedEventArgs e)
     {
+        _suppressDeactivateMini = true;
         using var dlg = new System.Windows.Forms.FolderBrowserDialog
         {
-            Description = "Выберите папку с установленной osu! (или папку Songs)",
+            Description = Loc.T("dlg_pick_folder"),
             UseDescriptionForTitle = true,
             ShowNewFolderButton = false
         };
         if (Directory.Exists(_library.OsuDir)) dlg.InitialDirectory = _library.OsuDir;
 
-        if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
+        var dlgRes = dlg.ShowDialog();
+        _suppressDeactivateMini = false;
+        if (dlgRes != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
             return;
 
         _settingsSvc.Settings.OsuDir = dlg.SelectedPath;
         _settingsSvc.Save();
-        TxtLibStats.Text = "Сканирую...";
+        TxtLibStats.Text = Loc.T("scanning");
         var snap = await Task.Run(() => _library.Reload(dlg.SelectedPath));
         ApplySnapshot(snap);
-        ShowToast($"Загружено {snap.TotalTracks:N0} треков из {snap.OsuDir}");
+        ShowToast(Loc.F("toast_loaded_from", Loc.TracksCount(snap.TotalTracks), snap.OsuDir));
     }
 
     // --- Keyboard Shortcuts ---
@@ -1957,7 +2314,7 @@ public partial class MainWindow : Window
         sp.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap, Foreground = (System.Windows.Media.Brush)FindResource("MutedBrush") });
         var tb = new System.Windows.Controls.TextBox { Style = (Style)FindResource("DarkTextBox"), Height = 34, Margin = new Thickness(0, 0, 0, 12) };
         sp.Children.Add(tb);
-        var btn = new System.Windows.Controls.Button { Content = "Готово", Style = (Style)FindResource("PrimaryBtn") };
+        var btn = new System.Windows.Controls.Button { Content = Loc.T("dlg_ok"), Style = (Style)FindResource("PrimaryBtn") };
         string? res = null;
         btn.Click += (_, _) => { res = tb.Text.Trim(); w.DialogResult = true; };
         tb.KeyDown += (_, ke) => { if (ke.Key == Key.Enter) { res = tb.Text.Trim(); w.DialogResult = true; } };

@@ -117,7 +117,7 @@
                     <!-- Scrollable Nav List -->
                     <ScrollViewer x:Name="SidebarScroll" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
-                            <TextBlock Text="БИБЛИОТЕКА" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" Margin="8,2,8,6"/>
+                            <TextBlock x:Name="LblSecLibrary" Text="БИБЛИОТЕКА" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" Margin="8,2,8,6"/>
                             <ListBox x:Name="NavMainList" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Disabled" PreviewMouseWheel="SidebarList_PreviewMouseWheel" SelectionChanged="NavList_SelectionChanged">
                                 <ListBox.ItemContainerStyle>
                                     <Style TargetType="ListBoxItem">
@@ -155,7 +155,7 @@
                             </ListBox>
 
                             <DockPanel Margin="8,14,4,6">
-                                <TextBlock Text="МОИ ПЛЕЙЛИСТЫ" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="LblSecPlaylists" Text="МОИ ПЛЕЙЛИСТЫ" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
                                 <Button Content="+" Width="22" Height="22" Style="{StaticResource IconBtn}" FontSize="14" DockPanel.Dock="Right" HorizontalAlignment="Right" ToolTip="Создать плейлист" Click="BtnNewPlaylist_Click"/>
                             </DockPanel>
                             <ListBox x:Name="NavPlaylistList" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Disabled" PreviewMouseWheel="SidebarList_PreviewMouseWheel" SelectionChanged="NavList_SelectionChanged">
@@ -195,7 +195,7 @@
                                 </ListBox.ItemTemplate>
                             </ListBox>
 
-                            <TextBlock Text="КОЛЛЕКЦИИ OSU!" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" Margin="8,14,8,6"/>
+                            <TextBlock x:Name="LblSecCollections" Text="КОЛЛЕКЦИИ OSU!" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" Margin="8,14,8,6"/>
                             <ListBox x:Name="NavCollectionList" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Disabled" PreviewMouseWheel="SidebarList_PreviewMouseWheel" SelectionChanged="NavList_SelectionChanged">
                                 <ListBox.ItemContainerStyle>
                                     <Style TargetType="ListBoxItem">
@@ -265,15 +265,15 @@
 
                         <ComboBox x:Name="CmbSort" Width="142" Height="34" Margin="0,0,8,0" FontSize="12.5" SelectionChanged="CmbSort_SelectionChanged"
                                   Style="{StaticResource DarkComboBox}">
-                            <ComboBoxItem Content="По дате" Tag="added"/>
-                            <ComboBoxItem Content="По названию" Tag="title"/>
-                            <ComboBoxItem Content="По исполнителю" Tag="artist"/>
-                            <ComboBoxItem Content="По длительности" Tag="duration"/>
-                            <ComboBoxItem Content="По BPM" Tag="bpm"/>
-                            <ComboBoxItem Content="Вперемешку" Tag="random"/>
+                            <ComboBoxItem x:Name="SortItemAdded" Content="По дате" Tag="added"/>
+                            <ComboBoxItem x:Name="SortItemTitle" Content="По названию" Tag="title"/>
+                            <ComboBoxItem x:Name="SortItemArtist" Content="По исполнителю" Tag="artist"/>
+                            <ComboBoxItem x:Name="SortItemDuration" Content="По длительности" Tag="duration"/>
+                            <ComboBoxItem x:Name="SortItemBpm" Content="По BPM" Tag="bpm"/>
+                            <ComboBoxItem x:Name="SortItemRandom" Content="Вперемешку" Tag="random"/>
                         </ComboBox>
 
-                        <Button Content="⇄ Случайно" Style="{StaticResource PrimaryBtn}" Click="BtnShufflePlay_Click"/>
+                        <Button x:Name="BtnShufflePlay" Content="⇄ Случайно" Style="{StaticResource PrimaryBtn}" Click="BtnShufflePlay_Click"/>
                     </StackPanel>
                 </Grid>
 
@@ -289,10 +289,10 @@
                             <ColumnDefinition Width="116"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="#" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="ТРЕК" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
-                        <TextBlock Grid.Column="2" Text="ИСТОЧНИК / МАППЕР" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="LblColTrack" Grid.Column="1" Text="ТРЕК" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="LblColSource" Grid.Column="2" Text="ИСТОЧНИК / МАППЕР" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
                         <TextBlock Grid.Column="3" Text="BPM" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
-                        <TextBlock Grid.Column="4" Text="ВРЕМЯ" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="LblColTime" Grid.Column="4" Text="ВРЕМЯ" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
                     </Grid>
                 </Border>
 
@@ -448,7 +448,7 @@
                             <TextBlock x:Name="TxtNpExtra" Text="" FontSize="13" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,18"/>
                             <StackPanel Orientation="Horizontal">
                                 <Button x:Name="BtnNpOsuLink" Content="Открыть на osu.ppy.sh ↗" Style="{StaticResource PillBtn}" Margin="0,0,8,0" Click="BtnNpOsuLink_Click"/>
-                                <Button Content="📁 Папка трека" Style="{StaticResource PillBtn}" Click="BtnBarFolder_Click"/>
+                                <Button x:Name="BtnNpFolder" Content="Папка трека" Style="{StaticResource PillBtn}" Click="BtnBarFolder_Click"/>
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>
@@ -471,10 +471,10 @@
             <Border Grid.Column="2" Background="#E60D1018" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1,0,0,0">
                 <DockPanel Margin="12">
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                        <TextBlock Text="Очередь" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="LblQueueTitle" Text="Очередь" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
                         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" HorizontalAlignment="Right">
                             <Button x:Name="BtnReshuffleQueue" Content="↻" Style="{StaticResource IconBtn}" Width="26" Height="26" FontSize="13" Margin="0,0,4,0" ToolTip="Перемешать очередь заново" Click="BtnReshuffleQueue_Click"/>
-                            <Button Content="Очистить" Style="{StaticResource PillBtn}" Height="24" FontSize="11" Margin="0,0,4,0" ToolTip="Очистить ручную очередь (+Q)" Click="BtnClearQueue_Click"/>
+                            <Button x:Name="BtnQueueClear" Content="Очистить" Style="{StaticResource PillBtn}" Height="24" FontSize="11" Margin="0,0,4,0" ToolTip="Очистить ручную очередь (+Q)" Click="BtnClearQueue_Click"/>
                             <Button Content="×" Style="{StaticResource IconBtn}" Width="26" Height="26" Click="BtnToggleQueue_Click"/>
                         </StackPanel>
                     </DockPanel>
@@ -483,7 +483,7 @@
                         <StackPanel>
                             <!-- Manual Queue (+Q) -->
                             <StackPanel x:Name="ManualQueueSection" Visibility="Collapsed" Margin="0,0,0,12">
-                                <TextBlock Text="ДОБАВЛЕНО ВРУЧНУЮ (+Q)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="2,2,0,6"/>
+                                <TextBlock x:Name="LblQueueManual" Text="ДОБАВЛЕНО ВРУЧНУЮ (+Q)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="2,2,0,6"/>
                                 <ListBox x:Name="QueueListBox" Background="Transparent" BorderThickness="0"
                                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
                                          PreviewMouseWheel="QueueScroll_PreviewMouseWheel"
@@ -733,7 +733,7 @@
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Image Source="pack://application:,,,/Assets/logo.png" Width="28" Height="28" Margin="0,0,12,0" RenderOptions.BitmapScalingMode="HighQuality"/>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="Настройки" FontSize="18" FontWeight="Bold"/>
+                                <TextBlock x:Name="LblSettingsTitle" Text="Настройки" FontSize="18" FontWeight="Bold"/>
                                 <TextBlock x:Name="TxtSettingsSub" Text="NoCircles" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
                             </StackPanel>
                         </StackPanel>
@@ -742,15 +742,28 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,0,2,0">
                             <!-- Section: Interface -->
-                            <TextBlock Text="ИНТЕРФЕЙС" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="4,0,0,8"/>
+                            <TextBlock x:Name="LblSetSecUi" Text="ИНТЕРФЕЙС" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="4,0,0,8"/>
                             <Border Background="#0BFFFFFF" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="12" Margin="0,0,0,16">
                                 <StackPanel>
+                                    <DockPanel Margin="14,12">
+                                        <ComboBox x:Name="CmbSetLanguage" DockPanel.Dock="Right" Width="132" Height="32" FontSize="12.5"
+                                                  Style="{StaticResource DarkComboBox}" VerticalAlignment="Center" Margin="14,0,0,0"
+                                                  SelectionChanged="CmbSetLanguage_SelectionChanged">
+                                            <ComboBoxItem Content="Русский" Tag="ru"/>
+                                            <ComboBoxItem Content="English" Tag="en"/>
+                                        </ComboBox>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock x:Name="LblSetLang" Text="Язык интерфейса" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblSetLangSub" Text="Переключается мгновенно без перезапуска." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <Border Height="1" Background="{StaticResource BorderBrushDark}" Margin="14,0"/>
                                     <DockPanel Margin="14,12">
                                         <CheckBox x:Name="ChkSetListCovers" DockPanel.Dock="Right" Style="{StaticResource OsuToggle}" VerticalAlignment="Center" Margin="14,0,0,0"
                                                   Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed"/>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="Фоны карт (обложки) в общем списке" FontSize="13.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Ленивая подгрузка миниатюр при прокрутке. Отключение бережёт HDD." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            <TextBlock x:Name="LblSetCovers" Text="Фоны карт (обложки) в общем списке" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblSetCoversSub" Text="Ленивая подгрузка миниатюр при прокрутке. Отключение бережёт HDD." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
                                     <Border Height="1" Background="{StaticResource BorderBrushDark}" Margin="14,0"/>
@@ -758,8 +771,8 @@
                                         <CheckBox x:Name="ChkSetUnicode" DockPanel.Dock="Right" Style="{StaticResource OsuToggle}" VerticalAlignment="Center" Margin="14,0,0,0"
                                                   Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed"/>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="Оригинальные (Unicode / JP) названия" FontSize="13.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Показывать японские и кириллические названия вместо транслита." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            <TextBlock x:Name="LblSetUnicode" Text="Оригинальные (Unicode / JP) названия" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblSetUnicodeSub" Text="Показывать японские и кириллические названия вместо транслита." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
                                     <Border Height="1" Background="{StaticResource BorderBrushDark}" Margin="14,0"/>
@@ -767,30 +780,39 @@
                                         <CheckBox x:Name="ChkSetMiniFade" DockPanel.Dock="Right" Style="{StaticResource OsuToggle}" VerticalAlignment="Center" Margin="14,0,0,0"
                                                   Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed"/>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="Автопрозрачность мини-плеера" FontSize="13.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Плавно становится полупрозрачным через 4 сек без наведения курсора." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            <TextBlock x:Name="LblSetMiniFade" Text="Автопрозрачность мини-плеера" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblSetMiniFadeSub" Text="Плавно становится полупрозрачным через 4 сек без наведения курсора." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <Border Height="1" Background="{StaticResource BorderBrushDark}" Margin="14,0"/>
+                                    <DockPanel Margin="14,12">
+                                        <CheckBox x:Name="ChkSetMiniOnDeactivate" DockPanel.Dock="Right" Style="{StaticResource OsuToggle}" VerticalAlignment="Center" Margin="14,0,0,0"
+                                                  Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock x:Name="LblSetMiniDeact" Text="Мини-плеер при потере фокуса" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblSetMiniDeactSub" Text="Автоматически показывает мини-плеер, когда вы переключаетесь на другое окно." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
                                 </StackPanel>
                             </Border>
 
                             <!-- Section: System & Library -->
-                            <TextBlock Text="СИСТЕМА И БИБЛИОТЕКА" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="4,0,0,8"/>
+                            <TextBlock x:Name="LblSetSecSys" Text="СИСТЕМА И БИБЛИОТЕКА" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="4,0,0,8"/>
                             <Border Background="#0BFFFFFF" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="12" Margin="0,0,0,16">
                                 <StackPanel>
                                     <DockPanel Margin="14,12">
                                         <CheckBox x:Name="ChkSetAutoStart" DockPanel.Dock="Right" Style="{StaticResource OsuToggle}" VerticalAlignment="Center" Margin="14,0,0,0"
                                                   Checked="SettingsAutoStart_Changed" Unchecked="SettingsAutoStart_Changed"/>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="Автозапуск с Windows (в трей)" FontSize="13.5" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Запускает NoCircles автоматически скрытым в трей при старте ПК." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            <TextBlock x:Name="LblSetAutoStart" Text="Автозапуск с Windows (в трей)" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblSetAutoStartSub" Text="Запускает NoCircles автоматически скрытым в трей при старте ПК." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
                                     <Border Height="1" Background="{StaticResource BorderBrushDark}" Margin="14,0"/>
                                     <DockPanel Margin="14,12">
-                                        <Button Content="Изменить..." Style="{StaticResource PillBtn}" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0" Click="BtnSettingsPickFolder_Click"/>
+                                        <Button x:Name="BtnSetPickFolder" Content="Изменить..." Style="{StaticResource PillBtn}" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0" Click="BtnSettingsPickFolder_Click"/>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="Папка osu! / Songs" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblSetFolder" Text="Папка osu! / Songs" FontSize="13.5" FontWeight="SemiBold"/>
                                             <TextBlock x:Name="TxtSettingsOsuDir" Text="" FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
@@ -798,12 +820,12 @@
                             </Border>
 
                             <!-- Section: About & Updates -->
-                            <TextBlock Text="О ПРИЛОЖЕНИИ" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="4,0,0,8"/>
+                            <TextBlock x:Name="LblSetSecAbout" Text="О ПРИЛОЖЕНИИ" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="4,0,0,8"/>
                             <Border Background="#0BFFFFFF" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="12">
                                 <DockPanel Margin="14,12">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
                                         <Button Content="GitHub ↗" Style="{StaticResource PillBtn}" Margin="0,0,6,0" Click="BtnSettingsGitHub_Click"/>
-                                        <Button Content="Обновления" Style="{StaticResource PrimaryBtn}" Height="28" FontSize="12" Padding="12,0" Click="BtnSettingsCheckUpdate_Click"/>
+                                        <Button x:Name="BtnSetCheckUpdates" Content="Обновления" Style="{StaticResource PrimaryBtn}" Height="28" FontSize="12" Padding="12,0" Click="BtnSettingsCheckUpdate_Click"/>
                                     </StackPanel>
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock x:Name="TxtSettingsVersion" Text="NoCircles v1.0.0" FontSize="13.5" FontWeight="SemiBold"/>
@@ -821,7 +843,7 @@
         <Popup x:Name="SpeedPopup" PlacementTarget="{Binding ElementName=BtnSpeed}" Placement="Top" StaysOpen="False" AllowsTransparency="True" VerticalOffset="-8" Closed="SpeedPopup_Closed">
             <Border Background="#F8141824" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="14" Padding="14" Width="290">
                 <StackPanel>
-                    <TextBlock Text="Скорость / Моды" FontWeight="Bold" FontSize="13.5" Margin="0,0,0,10"/>
+                    <TextBlock x:Name="LblSpeedTitle" Text="Скорость / Моды" FontWeight="Bold" FontSize="13.5" Margin="0,0,0,10"/>
                     <UniformGrid Columns="3" Margin="0,0,0,12">
                         <Button Content="HT 0.75x" Style="{StaticResource PillBtn}" Margin="2" Tag="0.75|1" Click="SpeedPreset_Click"/>
                         <Button Content="DC 0.85x" Style="{StaticResource PillBtn}" Margin="2" Tag="0.85|0" Click="SpeedPreset_Click"/>
@@ -841,7 +863,7 @@
                     <DockPanel LastChildFill="True">
                         <CheckBox x:Name="ChkPreservePitch" DockPanel.Dock="Right" Style="{StaticResource OsuToggle}" IsChecked="True" VerticalAlignment="Center" Margin="10,0,0,0"
                                   Checked="ChkPreservePitch_Changed" Unchecked="ChkPreservePitch_Changed"/>
-                        <TextBlock Text="Сохранять тональность (выкл = NC)" Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="LblSpeedPitch" Text="Сохранять тональность (выкл = NC)" Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"/>
                     </DockPanel>
                 </StackPanel>
             </Border>

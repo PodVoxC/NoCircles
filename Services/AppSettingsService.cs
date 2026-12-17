@@ -21,15 +21,33 @@ public sealed class AppSettings
     public double? MiniLeft { get; set; }
     public double? MiniTop { get; set; }
     public bool MiniPlayerAutoFade { get; set; } = true;
+    public bool MiniOnDeactivate { get; set; } = false;
+    public string Language { get; set; } = "ru"; // ru | en
+    public string LastSearchQuery { get; set; } = "";
+    public string LastViewType { get; set; } = "all";
+    public string LastViewId { get; set; } = "";
+}
+
+public sealed class SessionQueueState
+{
+    public List<string> PlayOrderKeys { get; set; } = new();
+    public int PlayOrderIndex { get; set; } = -1;
+    public List<string> ManualQueueKeys { get; set; } = new();
 }
 
 public sealed class AppSettingsService
 {
     private readonly string _filePath;
+    private readonly string _queueFilePath;
     private readonly object _lock = new();
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+    private static readonly JsonSerializerOptions CompactJsonOpts = new()
+    {
+        WriteIndented = false,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
@@ -39,6 +57,7 @@ public sealed class AppSettingsService
     {
         Directory.CreateDirectory(dataDir);
         _filePath = Path.Combine(dataDir, "settings.json");
+        _queueFilePath = Path.Combine(dataDir, "session_queue.json");
         Settings = Load();
     }
 
@@ -63,6 +82,35 @@ public sealed class AppSettingsService
             try
             {
                 File.WriteAllText(_filePath, JsonSerializer.Serialize(Settings, JsonOpts));
+            }
+            catch { }
+        }
+    }
+
+    public SessionQueueState LoadQueueState()
+    {
+        lock (_lock)
+        {
+            try
+            {
+                if (File.Exists(_queueFilePath))
+                {
+                    var loaded = JsonSerializer.Deserialize<SessionQueueState>(File.ReadAllText(_queueFilePath), CompactJsonOpts);
+                    if (loaded != null) return loaded;
+                }
+            }
+            catch { }
+            return new SessionQueueState();
+        }
+    }
+
+    public void SaveQueueState(SessionQueueState state)
+    {
+        lock (_lock)
+        {
+            try
+            {
+                File.WriteAllText(_queueFilePath, JsonSerializer.Serialize(state, CompactJsonOpts));
             }
             catch { }
         }
