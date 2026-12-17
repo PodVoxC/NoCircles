@@ -23,6 +23,7 @@ public sealed class AppSettings
     public bool MiniPlayerAutoFade { get; set; } = true;
     public bool MiniOnDeactivate { get; set; } = false;
     public string Language { get; set; } = "ru"; // ru | en
+    public bool DiscordRpcEnabled { get; set; } = true;
     public string LastSearchQuery { get; set; } = "";
     public string LastViewType { get; set; } = "all";
     public string LastViewId { get; set; } = "";

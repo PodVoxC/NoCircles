@@ -810,6 +810,15 @@
                                     </DockPanel>
                                     <Border Height="1" Background="{StaticResource BorderBrushDark}" Margin="14,0"/>
                                     <DockPanel Margin="14,12">
+                                        <CheckBox x:Name="ChkSetDiscordRpc" DockPanel.Dock="Right" Style="{StaticResource OsuToggle}" VerticalAlignment="Center" Margin="14,0,0,0"
+                                                  Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock x:Name="LblSetDiscord" Text="Статус в Discord (Rich Presence)" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="LblSetDiscordSub" Text="Показывать текущий трек, обложку и прогресс в профиле Discord." FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <Border Height="1" Background="{StaticResource BorderBrushDark}" Margin="14,0"/>
+                                    <DockPanel Margin="14,12">
                                         <Button x:Name="BtnSetPickFolder" Content="Изменить..." Style="{StaticResource PillBtn}" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0" Click="BtnSettingsPickFolder_Click"/>
                                         <StackPanel VerticalAlignment="Center">
                                             <TextBlock x:Name="LblSetFolder" Text="Папка osu! / Songs" FontSize="13.5" FontWeight="SemiBold"/>

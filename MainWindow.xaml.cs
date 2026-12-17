@@ -41,6 +41,7 @@ public partial class MainWindow : Window
     private readonly UserDataService _userData;
     private readonly AudioPlayerService _audio;
     private readonly UpdateService _updater;
+    private readonly DiscordRpcService _discordRpc;
     private UpdateInfo? _pendingUpdate;
     private bool _isUpdating;
 
@@ -102,6 +103,7 @@ public partial class MainWindow : Window
         _userData = new UserDataService(_dataDir);
         _audio = new AudioPlayerService();
         _updater = new UpdateService();
+        _discordRpc = new DiscordRpcService(_settingsSvc.Settings.DiscordRpcEnabled);
 
         _audio.TrackEnded += () => Dispatcher.BeginInvoke(() => PlayNext(fromEnded: true));
         _audio.PlaybackError += err => Dispatcher.BeginInvoke(() =>
@@ -396,6 +398,7 @@ public partial class MainWindow : Window
                         double sec = ratio * _audio.TotalTime.TotalSeconds;
                         _audio.Seek(TimeSpan.FromSeconds(sec));
                         SaveLastPlaybackPosition(forceSave: true);
+                        UpdateDiscordPresence();
                     }
                 },
                 onVolumeDelta: delta =>
@@ -529,6 +532,7 @@ public partial class MainWindow : Window
         _uiTimer.Stop();
         try { _miniPlayer?.Close(); } catch { }
         _miniPlayer = null;
+        _discordRpc.Dispose();
         _audio.Dispose();
         if (_trayIcon != null)
         {
@@ -1049,6 +1053,7 @@ public partial class MainWindow : Window
         RefreshUpNextQueue();
         SaveLastPlaybackPosition(forceSave: true);
         SaveSessionQueue();
+        UpdateDiscordPresence();
 
         _userData.RecordRecent(track.Key);
         RebuildSidebar();
@@ -1136,6 +1141,27 @@ public partial class MainWindow : Window
         bmp.EndInit();
         bmp.Freeze();
         return bmp;
+    }
+
+    private void UpdateDiscordPresence()
+    {
+        if (_currentTrack == null || !_audio.HasTrack)
+        {
+            _discordRpc.Clear();
+            return;
+        }
+        bool uni = _settingsSvc.Settings.UseUnicode;
+        _discordRpc.UpdateTrack(
+            title: DisplayTitle(_currentTrack, uni),
+            artist: DisplayArtist(_currentTrack, uni),
+            source: _currentTrack.Source,
+            setId: _currentTrack.SetId,
+            isPlaying: _audio.IsPlaying,
+            currentSec: _audio.CurrentTime.TotalSeconds,
+            totalSec: _audio.TotalTime.TotalSeconds,
+            speed: _audio.Speed,
+            preservePitch: _audio.PreservePitch,
+            openOsuLabel: Loc.T("rpc_open_osu"));
     }
 
     private void UpdatePlayPauseIcon()
@@ -1231,6 +1257,7 @@ public partial class MainWindow : Window
         if (_audio.HasTrack && _audio.CurrentTime.TotalSeconds > 3.0)
         {
             _audio.Seek(TimeSpan.Zero);
+            UpdateDiscordPresence();
             return;
         }
 
@@ -1271,6 +1298,7 @@ public partial class MainWindow : Window
         }
         else _audio.Play();
         UpdatePlayPauseIcon();
+        UpdateDiscordPresence();
     }
 
     // --- UI Event Handlers ---
@@ -1452,6 +1480,7 @@ public partial class MainWindow : Window
             double targetSec = (SeekSlider.Value / 1000.0) * _audio.TotalTime.TotalSeconds;
             _audio.Seek(TimeSpan.FromSeconds(targetSec));
             SaveLastPlaybackPosition(forceSave: true);
+            UpdateDiscordPresence();
         }
         _isSeeking = false;
         e.Handled = true;
@@ -1546,6 +1575,7 @@ public partial class MainWindow : Window
         _settingsSvc.Settings.PreservePitch = pitch;
         _settingsSvc.Save();
         UpdateSpeedUI();
+        UpdateDiscordPresence();
     }
 
     private void UpdateSpeedUI()
@@ -1973,6 +2003,7 @@ public partial class MainWindow : Window
         UpdateNowPlayingUI();
         RebuildFilteredList();
         RefreshUpNextQueue();
+        UpdateDiscordPresence();
     }
 
     private void BtnSettings_Click(object sender, RoutedEventArgs e)
@@ -1998,6 +2029,7 @@ public partial class MainWindow : Window
         ChkSetMiniFade.IsChecked = _settingsSvc.Settings.MiniPlayerAutoFade;
         ChkSetMiniOnDeactivate.IsChecked = _settingsSvc.Settings.MiniOnDeactivate;
         ChkSetAutoStart.IsChecked = AppSettingsService.IsAutoStartEnabled();
+        ChkSetDiscordRpc.IsChecked = _settingsSvc.Settings.DiscordRpcEnabled;
         TxtSettingsOsuDir.Text = _library.OsuDir;
         TxtSettingsVersion.Text = $"NoCircles {_updater.CurrentVersionString}";
         TxtSettingsSub.Text = Loc.F("settings_sub", _updater.CurrentVersionString);
@@ -2078,6 +2110,8 @@ public partial class MainWindow : Window
         LblSetSecSys.Text = Loc.T("set_sec_sys");
         LblSetAutoStart.Text = Loc.T("set_autostart");
         LblSetAutoStartSub.Text = Loc.T("set_autostart_sub");
+        LblSetDiscord.Text = Loc.T("set_discord");
+        LblSetDiscordSub.Text = Loc.T("set_discord_sub");
         LblSetFolder.Text = Loc.T("set_folder");
         BtnSetPickFolder.Content = Loc.T("set_change");
         LblSetSecAbout.Text = Loc.T("set_sec_about");
@@ -2116,6 +2150,7 @@ public partial class MainWindow : Window
         }
         RefreshUpNextQueue();
         SyncMiniPlayerFull();
+        UpdateDiscordPresence();
     }
 
     private void CloseSettingsOverlay()
@@ -2145,15 +2180,18 @@ public partial class MainWindow : Window
         bool newUnicode = ChkSetUnicode.IsChecked == true;
         bool newMiniFade = ChkSetMiniFade.IsChecked == true;
         bool newMiniDeact = ChkSetMiniOnDeactivate.IsChecked == true;
+        bool newDiscordRpc = ChkSetDiscordRpc.IsChecked == true;
 
         bool coversChanged = _settingsSvc.Settings.ShowListCovers != newCovers;
         bool uniChanged = _settingsSvc.Settings.UseUnicode != newUnicode;
         bool fadeChanged = _settingsSvc.Settings.MiniPlayerAutoFade != newMiniFade;
+        bool rpcChanged = _settingsSvc.Settings.DiscordRpcEnabled != newDiscordRpc;
 
         _settingsSvc.Settings.ShowListCovers = newCovers;
         _settingsSvc.Settings.UseUnicode = newUnicode;
         _settingsSvc.Settings.MiniPlayerAutoFade = newMiniFade;
         _settingsSvc.Settings.MiniOnDeactivate = newMiniDeact;
+        _settingsSvc.Settings.DiscordRpcEnabled = newDiscordRpc;
         _settingsSvc.Save();
 
         if (coversChanged)
@@ -2167,10 +2205,16 @@ public partial class MainWindow : Window
             UpdateNowPlayingUI();
             if (!coversChanged) RebuildFilteredList();
             RefreshUpNextQueue();
+            UpdateDiscordPresence();
         }
         if (fadeChanged)
         {
             _miniPlayer?.SetAutoFade(newMiniFade);
+        }
+        if (rpcChanged)
+        {
+            _discordRpc.SetEnabled(newDiscordRpc);
+            UpdateDiscordPresence();
         }
     }
 
@@ -2272,8 +2316,8 @@ public partial class MainWindow : Window
         if (e.Key == Key.Space) { TogglePlayPause(); e.Handled = true; }
         else if (e.Key == Key.Right && (Keyboard.Modifiers & ModifierKeys.Control) != 0) { PlayNext(false); e.Handled = true; }
         else if (e.Key == Key.Left && (Keyboard.Modifiers & ModifierKeys.Control) != 0) { PlayPrev(); e.Handled = true; }
-        else if (e.Key == Key.Right && _audio.HasTrack) { _audio.Seek(_audio.CurrentTime + TimeSpan.FromSeconds(5)); e.Handled = true; }
-        else if (e.Key == Key.Left && _audio.HasTrack) { _audio.Seek(_audio.CurrentTime - TimeSpan.FromSeconds(5)); e.Handled = true; }
+        else if (e.Key == Key.Right && _audio.HasTrack) { _audio.Seek(_audio.CurrentTime + TimeSpan.FromSeconds(5)); UpdateDiscordPresence(); e.Handled = true; }
+        else if (e.Key == Key.Left && _audio.HasTrack) { _audio.Seek(_audio.CurrentTime - TimeSpan.FromSeconds(5)); UpdateDiscordPresence(); e.Handled = true; }
         else if (e.Key == Key.Up) { VolumeSlider.Value = Math.Min(1.0, VolumeSlider.Value + 0.05); e.Handled = true; }
         else if (e.Key == Key.Down) { VolumeSlider.Value = Math.Max(0.0, VolumeSlider.Value - 0.05); e.Handled = true; }
         else if (e.Key == Key.M) { BtnMute_Click(this, new RoutedEventArgs()); e.Handled = true; }
